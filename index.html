@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DRIPNOVA | Mobile Store</title>
   <link rel="stylesheet" href="style.css" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -22,6 +22,9 @@
       <button class="btn btn-cart" onclick="openOrderPage()">Bag (<span id="cartCount">0</span>)</button>
     </div>
   </header>
+
+  <!-- TOAST NOTIFICATION BAR -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
   <!-- VISITOR STOREFRONT VIEW -->
   <main id="visitorView" class="container">
@@ -64,7 +67,10 @@
 
       <div>
         <h1 id="detailName" style="font-size:20px; font-weight:900; text-transform:uppercase;">Product Title</h1>
-        <div id="detailPrice" class="price" style="font-size:18px; margin-top:4px;">Tk 0</div>
+        <div style="display:flex; align-items:center; gap:10px; margin-top:4px;">
+          <div id="detailPrice" class="price" style="font-size:18px;">Tk 0</div>
+          <span id="detailStockBadge" class="stock-pill">In Stock</span>
+        </div>
       </div>
 
       <div>
@@ -79,24 +85,42 @@
 
       <p id="detailDesc" class="sec-sub" style="font-size:13px; line-height:1.5; color:#d4d4d8;"></p>
 
-      <button id="detailAddBtn" class="btn-add" style="padding:12px; font-size:12px;">Add Selected Size &amp; Order</button>
+      <button id="detailAddBtn" class="btn-add" style="padding:12px; font-size:12px;">Add Selected Size to Bag</button>
     </div>
   </section>
+
+  <!-- QUICK SIZE PICKER MODAL FOR "+ BAG" -->
+  <div id="quickSizeModal" class="modal-bg hidden">
+    <div class="modal-box">
+      <div class="modal-top">
+        <h3 id="quickSizeTitle" class="modal-title">Select Size</h3>
+        <button type="button" class="close-btn" onclick="closeQuickSizeModal()">Close</button>
+      </div>
+      <p id="quickSizeMeta" class="sec-sub"></p>
+      <div id="quickSizeOptions" class="size-row" style="margin:12px 0;">
+        <button type="button" class="size-btn" onclick="pickQuickSize(this, 'S')">S</button>
+        <button type="button" class="size-btn active" onclick="pickQuickSize(this, 'M')">M</button>
+        <button type="button" class="size-btn" onclick="pickQuickSize(this, 'L')">L</button>
+        <button type="button" class="size-btn" onclick="pickQuickSize(this, 'XL')">XL</button>
+      </div>
+      <button id="quickSizeConfirmBtn" type="button" class="btn-add" style="width:100%; padding:11px;">Add to Bag</button>
+    </div>
+  </div>
 
   <!-- FULLSCREEN IMAGE VIEWER -->
   <div id="fullscreenViewer" class="fullscreen-viewer hidden">
     <div class="fullscreen-top">
       <span id="fsCounter" class="sec-sub" style="font-weight:700;">1 / 1</span>
-      <button class="close-btn" onclick="closeFullscreenViewer()">Close Fullscreen</button>
+      <button type="button" class="close-btn" onclick="closeFullscreenViewer()">Close Fullscreen</button>
     </div>
 
-    <div class="fullscreen-img-area">
+    <div id="fsImgArea" class="fullscreen-img-area">
       <img id="fsImage" src="" alt="Fullscreen Product" />
     </div>
 
     <div class="fullscreen-controls">
-      <button class="btn-back" style="flex:1;" onclick="fsPrevImage()">Previous Photo</button>
-      <button class="btn-back" style="flex:1;" onclick="fsNextImage()">Next Photo</button>
+      <button type="button" class="btn-back" style="flex:1;" onclick="fsPrevImage()">Previous Photo</button>
+      <button type="button" class="btn-back" style="flex:1;" onclick="fsNextImage()">Next Photo</button>
     </div>
   </div>
 
@@ -113,17 +137,18 @@
 
       <form onsubmit="submitOrder(event)" class="form-group">
         <input id="cName" type="text" placeholder="Full Name" required />
-        <input id="cPhone" type="tel" placeholder="Mobile Number (01XXXXXXXXX)" required />
+        <input id="cPhone" type="tel" placeholder="Mobile Number (01XXXXXXXXX)" pattern="01[3-9][0-9]{8}" required />
         <input id="cAddress" type="text" placeholder="Full Delivery Address" required />
 
-        <select id="payMethod" onchange="handlePaymentChange()">
+        <select id="payMethod" onchange="handlePaymentChange()" required>
+          <option value="" selected disabled>Select payment method</option>
           <option value="COD">Cash on Delivery (COD)</option>
           <option value="bKash">bKash</option>
           <option value="Nagad">Nagad</option>
         </select>
 
         <div id="trxSection" class="trx-box hidden">
-          <p style="margin-bottom:6px;">Send Money to: <b>01700-000000</b> (bKash/Nagad)</p>
+          <p id="paymentNumberHint" style="margin-bottom:6px;">Send Money to: <b>01700-000000</b> (bKash/Nagad)</p>
           <input id="trxInput" type="text" placeholder="Enter Transaction ID (TrxID)" />
         </div>
 
@@ -132,9 +157,28 @@
           <span id="cartTotal" class="price" style="font-size:18px;">Tk 0</span>
         </div>
 
-        <button type="submit" class="btn-add" style="padding:12px; font-size:12px;">Confirm Order</button>
+        <button id="confirmOrderBtn" type="submit" class="btn-add" style="padding:12px; font-size:12px;">Confirm Order</button>
       </form>
     </div>
+  </section>
+
+  <!-- ORDER CONFIRMATION RECEIPT VIEW -->
+  <section id="orderSuccessView" class="container hidden">
+    <div class="sec-head">
+      <button type="button" class="btn-back" onclick="goHomeView()">&#8592; Continue Shopping</button>
+      <span class="tag" style="margin:0;">Digital Receipt</span>
+    </div>
+
+    <div id="receiptCard" class="ticket-receipt-wrap"></div>
+
+    <button
+      type="button"
+      class="btn-add"
+      style="width:100%; padding:12px; margin-top:14px;"
+      onclick="goHomeView()"
+    >
+      Back to Store
+    </button>
   </section>
 
   <!-- ADMIN PANEL VIEW -->
@@ -162,7 +206,8 @@
       <h3 style="font-size:14px; font-weight:800; color:#ff6a3d; margin-bottom:6px;">ADD NEW T-SHIRT</h3>
       <form onsubmit="addProduct(event)" class="form-group">
         <input id="pName" type="text" placeholder="T-Shirt Name" required />
-        <input id="pPrice" type="number" placeholder="Price in Tk" required />
+        <input id="pPrice" type="number" min="1" placeholder="Price in Tk" required />
+        <input id="pStock" type="number" min="0" value="10" placeholder="Stock Quantity" required />
 
         <select id="pCat" required>
           <option value="">Select Category</option>
@@ -185,7 +230,6 @@
         </div>
 
         <textarea id="pUrls" rows="2" placeholder="Image URLs (comma separated, if gallery is blocked)"></textarea>
-
         <textarea id="pDesc" rows="2" placeholder="Product details"></textarea>
 
         <label class="checkbox-row">
@@ -197,7 +241,7 @@
       </form>
     </div>
 
-    <!-- MANAGE PRODUCTS (SLIDER + DELETE) -->
+    <!-- MANAGE PRODUCTS (STOCK + SLIDER + DELETE) -->
     <div class="order-card">
       <h3 style="font-size:14px; font-weight:800; color:#fff; margin-bottom:8px;">MANAGE PRODUCTS</h3>
       <div id="adminProductList"></div>
