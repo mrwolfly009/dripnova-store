@@ -745,3 +745,350 @@ textarea {
   border-top: 1px solid #1e1e24;
   margin-top: 24px;
 }
+
+/* Toast Notifications */
+.toast-container {
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(92vw, 420px);
+  pointer-events: none;
+}
+
+.toast-item {
+  background: #18181b;
+  color: #f4f4f5;
+  border: 1px solid #3f3f46;
+  border-left: 4px solid #ff6a3d;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0;
+  transform: translateY(-8px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.toast-item.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.toast-error {
+  border-left-color: #ef4444;
+}
+
+.toast-success {
+  border-left-color: #22c55e;
+}
+
+/* Sold Out & Stock Badges */
+.card-soldout img {
+  opacity: 0.55;
+}
+
+.soldout-pill {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 3px 7px;
+  border-radius: 999px;
+  letter-spacing: 0.4px;
+}
+
+.btn-disabled {
+  background: #27272a;
+  color: #a1a1aa;
+  border: 1px solid #3f3f46;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: not-allowed;
+}
+
+.stock-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.15);
+  color: #4ade80;
+}
+
+.stock-pill.out {
+  background: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+}
+
+/* Quantity Controls */
+.qty-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.qty-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid #3f3f46;
+  background: #27272a;
+  color: #fff;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.qty-num {
+  min-width: 18px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+/* Order Status Badges & Admin Controls */
+.status-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  background: #27272a;
+  color: #e4e4e7;
+}
+
+.status-pending { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
+.status-confirmed { background: rgba(59, 130, 246, 0.2); color: #60a5fa; }
+.status-shipped { background: rgba(168, 85, 247, 0.2); color: #c084fc; }
+.status-delivered { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
+.status-cancelled { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+
+.order-admin-bar {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #27272a;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.status-select {
+  background: #18181b;
+  color: #fff;
+  border: 1px solid #3f3f46;
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.error-box {
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+  padding: 14px;
+  border-radius: 12px;
+  font-size: 13px;
+}
+
+/* Retro Digital Ticket Receipt */
+.ticket-receipt-wrap {
+  display: flex;
+  justify-content: center;
+  margin-top: 8px;
+}
+
+.ticket-card {
+  position: relative;
+  width: 100%;
+  max-width: 420px;
+  background: #f3efe6;
+  color: #18181b;
+  border-radius: 6px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.ticket-perf-edge {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 18px;
+  background: #e7e1d3;
+  border-right: 1.5px dashed #b8b09e;
+}
+
+.ticket-punch-hole {
+  position: absolute;
+  top: 46%;
+  left: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #111113;
+}
+
+.ticket-content {
+  padding: 18px 18px 18px 28px;
+}
+
+.ticket-top-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  font-size: 10px;
+  line-height: 1.45;
+  letter-spacing: 0.08em;
+  color: #3f3f46;
+  font-weight: 700;
+}
+
+.ticket-hero-block {
+  position: relative;
+  margin: 16px 0 12px;
+  padding-right: 8px;
+}
+
+.ticket-hero-title {
+  font-family: Georgia, "Times New Roman", serif;
+  font-style: italic;
+  font-weight: 700;
+  font-size: 27px;
+  line-height: 1.08;
+  color: #141416;
+}
+
+.ticket-hero-sub {
+  font-family: Georgia, "Times New Roman", serif;
+  font-style: italic;
+  font-size: 15px;
+  color: #27272a;
+  margin-top: 3px;
+}
+
+.ticket-stamp {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 3px 9px;
+  border: 1.5px solid #b91c1c;
+  color: #b91c1c;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  transform: rotate(-4deg);
+}
+
+.ticket-note-line {
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: #3f3f46;
+  line-height: 1.45;
+  text-transform: uppercase;
+}
+
+.ticket-dashed {
+  border: 0;
+  border-top: 1px dashed #a1a1aa;
+  margin: 12px 0;
+}
+
+.ticket-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 11px;
+}
+
+.ticket-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.ticket-key {
+  color: #52525b;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  flex-shrink: 0;
+}
+
+.ticket-val {
+  color: #18181b;
+  font-weight: 700;
+  text-align: right;
+  word-break: break-word;
+}
+
+.ticket-bottom {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.ticket-barcode-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ticket-bars {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 30px;
+}
+
+.ticket-bars span {
+  display: block;
+  width: 2px;
+  background: #18181b;
+}
+
+.ticket-bars span.wide {
+  width: 4px;
+}
+
+.ticket-bars span.thin {
+  width: 1px;
+}
+
+.ticket-barcode-code {
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: #3f3f46;
+  font-weight: 700;
+}
+
+.ticket-total-box {
+  text-align: right;
+}
+
+.ticket-total-label {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #52525b;
+}
+
+.ticket-total-val {
+  font-size: 18px;
+  font-weight: 900;
+  color: #c2410c;
+  margin-top: 2px;
+}
