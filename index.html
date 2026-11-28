@@ -19,7 +19,7 @@
     <div class="nav-actions">
       <button id="adminNavBtn" class="btn btn-admin hidden" onclick="openAdminView()">Admin</button>
       <button id="loginBtn" class="btn btn-login" onclick="openLoginModal()">Login</button>
-      <button class="btn btn-cart" onclick="openOrderPage()">Bag (<span id="cartCount">0</span>)</button>
+      <button id="topBuyBtn" class="btn btn-cart" onclick="openOrderPage()">Buy (<span id="cartCount">0</span>)</button>
     </div>
   </header>
 
@@ -32,8 +32,8 @@
     <!-- TOP FEATURED CAROUSEL SLIDER -->
     <section id="heroSlider" class="hero-slider">
       <div id="slidesTrack" class="slides-track"></div>
-      <button class="slider-arrow slider-prev" onclick="prevSlide()" aria-label="Previous">&#8249;</button>
-      <button class="slider-arrow slider-next" onclick="nextSlide()" aria-label="Next">&#8250;</button>
+      <button type="button" class="slider-arrow slider-prev" onclick="prevSlide()" aria-label="Previous">&#8249;</button>
+      <button type="button" class="slider-arrow slider-next" onclick="nextSlide()" aria-label="Next">&#8250;</button>
       <div id="sliderDots" class="slider-dots"></div>
     </section>
 
@@ -53,7 +53,7 @@
   <!-- DEDICATED PRODUCT DETAIL VIEW -->
   <section id="productDetailView" class="container hidden">
     <div class="sec-head">
-      <button class="btn-back" onclick="goHomeView()">&#8592; Back to Store</button>
+      <button type="button" class="btn-back" onclick="goHomeView()">&#8592; Back to Store</button>
       <span id="detailCatTag" class="tag" style="margin:0;">Category</span>
     </div>
 
@@ -75,7 +75,7 @@
 
       <div>
         <span class="sec-sub" style="display:block; font-weight:700; text-transform:uppercase;">Select Size</span>
-        <div id="sizeSelector" class="size-row">
+        <div id="sizeSelector" class="size-row size-row-wrap">
           <button type="button" class="size-btn" onclick="selectSize(this, 'S')">S</button>
           <button type="button" class="size-btn active" onclick="selectSize(this, 'M')">M</button>
           <button type="button" class="size-btn" onclick="selectSize(this, 'L')">L</button>
@@ -85,11 +85,14 @@
 
       <p id="detailDesc" class="sec-sub" style="font-size:13px; line-height:1.5; color:#d4d4d8;"></p>
 
-      <button id="detailAddBtn" class="btn-add" style="padding:12px; font-size:12px;">Add Selected Size to Bag</button>
+      <div class="detail-action-row">
+        <button id="detailAddBtn" type="button" class="btn-secondary-cart" style="flex:1; padding:12px; font-size:12px;">Add to cart</button>
+        <button id="detailBuyBtn" type="button" class="btn-add" style="flex:1; padding:12px; font-size:12px;">Buy</button>
+      </div>
     </div>
   </section>
 
-  <!-- QUICK SIZE PICKER MODAL FOR "+ BAG" -->
+  <!-- QUICK SIZE PICKER MODAL FOR "ADD TO CART" / "BUY" -->
   <div id="quickSizeModal" class="modal-bg hidden">
     <div class="modal-box">
       <div class="modal-top">
@@ -97,13 +100,13 @@
         <button type="button" class="close-btn" onclick="closeQuickSizeModal()">Close</button>
       </div>
       <p id="quickSizeMeta" class="sec-sub"></p>
-      <div id="quickSizeOptions" class="size-row" style="margin:12px 0;">
+      <div id="quickSizeOptions" class="size-row size-row-wrap" style="margin:12px 0;">
         <button type="button" class="size-btn" onclick="pickQuickSize(this, 'S')">S</button>
         <button type="button" class="size-btn active" onclick="pickQuickSize(this, 'M')">M</button>
         <button type="button" class="size-btn" onclick="pickQuickSize(this, 'L')">L</button>
         <button type="button" class="size-btn" onclick="pickQuickSize(this, 'XL')">XL</button>
       </div>
-      <button id="quickSizeConfirmBtn" type="button" class="btn-add" style="width:100%; padding:11px;">Add to Bag</button>
+      <button id="quickSizeConfirmBtn" type="button" class="btn-add" style="width:100%; padding:11px;">Add to cart</button>
     </div>
   </div>
 
@@ -127,12 +130,12 @@
   <!-- DEDICATED FULLSCREEN ORDER PAGE VIEW -->
   <section id="orderPageView" class="container hidden">
     <div class="sec-head">
-      <button class="btn-back" onclick="goHomeView()">&#8592; Continue Shopping</button>
+      <button type="button" class="btn-back" onclick="goHomeView()">&#8592; Continue Shopping</button>
       <span class="tag" style="margin:0;">Checkout</span>
     </div>
 
     <div class="order-page-box">
-      <h1 class="sec-title">Order &amp; Bag</h1>
+      <h1 class="sec-title">Order &amp; Buy</h1>
       <div id="cartList"></div>
 
       <form onsubmit="submitOrder(event)" class="form-group">
@@ -140,7 +143,12 @@
         <input id="cPhone" type="tel" placeholder="Mobile Number (01XXXXXXXXX)" pattern="01[3-9][0-9]{8}" required />
         <input id="cAddress" type="text" placeholder="Full Delivery Address" required />
 
-        <select id="payMethod" onchange="handlePaymentChange()" required>
+        <select id="deliveryZone" onchange="handleDeliveryOrPaymentChange()" required>
+          <option value="inside_dhaka">Inside Dhaka</option>
+          <option value="outside_dhaka">Outside Dhaka</option>
+        </select>
+
+        <select id="payMethod" onchange="handleDeliveryOrPaymentChange()" required>
           <option value="" selected disabled>Select payment method</option>
           <option value="COD">Cash on Delivery (COD)</option>
           <option value="bKash">bKash</option>
@@ -152,12 +160,26 @@
           <input id="trxInput" type="text" placeholder="Enter Transaction ID (TrxID)" />
         </div>
 
-        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 2px;">
-          <span style="font-size:14px; font-weight:700;">Total Payable:</span>
-          <span id="cartTotal" class="price" style="font-size:18px;">Tk 0</span>
+        <div class="cost-breakdown-box">
+          <div class="cost-line">
+            <span>Subtotal</span>
+            <b id="cartSubtotal">Tk 0</b>
+          </div>
+          <div class="cost-line">
+            <span>Delivery Fee</span>
+            <b id="cartDeliveryFee">Tk 0</b>
+          </div>
+          <div class="cost-line">
+            <span>COD Extra Fee</span>
+            <b id="cartCodFee">Tk 0</b>
+          </div>
+          <div class="cost-line total-line">
+            <span>Total Payable</span>
+            <span id="cartTotal" class="price" style="font-size:18px;">Tk 0</span>
+          </div>
         </div>
 
-        <button id="confirmOrderBtn" type="submit" class="btn-add" style="padding:12px; font-size:12px;">Confirm Order</button>
+        <button id="confirmOrderBtn" type="submit" class="btn-add" style="padding:12px; font-size:12px;">Confirm Buy</button>
       </form>
     </div>
   </section>
@@ -188,7 +210,24 @@
         <span class="tag">Admin Only</span>
         <h2 class="sec-title">Dripnova Admin</h2>
       </div>
-      <button class="btn btn-login" onclick="goHomeView()">Store View</button>
+      <button type="button" class="btn btn-login" onclick="goHomeView()">Store View</button>
+    </div>
+
+    <!-- DELIVERY & COD FEE SETTINGS -->
+    <div class="order-card">
+      <h3 style="font-size:14px; font-weight:800; color:#ff6a3d; margin-bottom:6px;">DELIVERY &amp; COD FEE SETTINGS</h3>
+      <form onsubmit="saveFeeSettings(event)" class="form-group">
+        <label class="field-label" for="feeInsideDhaka">Inside Dhaka Delivery Fee (Tk)</label>
+        <input id="feeInsideDhaka" type="number" min="0" value="70" required />
+
+        <label class="field-label" for="feeOutsideDhaka">Outside Dhaka Delivery Fee (Tk)</label>
+        <input id="feeOutsideDhaka" type="number" min="0" value="130" required />
+
+        <label class="field-label" for="feeCodExtra">COD Extra Fee (Tk)</label>
+        <input id="feeCodExtra" type="number" min="0" value="0" required />
+
+        <button id="saveFeesBtn" type="submit" class="btn-add" style="padding:10px;">Save Fees</button>
+      </form>
     </div>
 
     <!-- ADD & DELETE CATEGORIES -->
@@ -207,7 +246,19 @@
       <form onsubmit="addProduct(event)" class="form-group">
         <input id="pName" type="text" placeholder="T-Shirt Name" required />
         <input id="pPrice" type="number" min="1" placeholder="Price in Tk" required />
-        <input id="pStock" type="number" min="0" value="10" placeholder="Stock Quantity" required />
+
+        <div class="size-stock-builder">
+          <span class="sec-sub" style="display:block; font-weight:700; text-transform:uppercase; margin-bottom:6px;">
+            Sizes &amp; Quantity (0 = Stock Out)
+          </span>
+          <div id="sizeStockRows" class="size-stock-grid"></div>
+
+          <div class="inline-form" style="margin-top:8px;">
+            <input id="customSizeInput" type="text" placeholder="Custom size (e.g. XXL)" maxlength="12" />
+            <input id="customSizeQty" type="number" min="0" value="0" placeholder="Qty" style="max-width:84px;" />
+            <button type="button" class="btn-back" onclick="addCustomSizeRow()">+ Size</button>
+          </div>
+        </div>
 
         <select id="pCat" required>
           <option value="">Select Category</option>
@@ -241,7 +292,7 @@
       </form>
     </div>
 
-    <!-- MANAGE PRODUCTS (STOCK + SLIDER + DELETE) -->
+    <!-- MANAGE PRODUCTS (PER-SIZE STOCK + SLIDER + DELETE) -->
     <div class="order-card">
       <h3 style="font-size:14px; font-weight:800; color:#fff; margin-bottom:8px;">MANAGE PRODUCTS</h3>
       <div id="adminProductList"></div>
@@ -261,7 +312,7 @@
     <div class="modal-box">
       <div class="modal-top">
         <h3 class="modal-title">Login</h3>
-        <button class="close-btn" onclick="closeLoginModal()">Close</button>
+        <button type="button" class="close-btn" onclick="closeLoginModal()">Close</button>
       </div>
       <p class="sec-sub">Sign in with your Supabase account.</p>
       <form onsubmit="loginUser(event)" class="form-group">
