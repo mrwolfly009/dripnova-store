@@ -3,7 +3,16 @@ const SUPABASE_URL = "https://oejoimubkwwmucwxjjka.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_v6-QDTcIqThSWMhGS_6OGQ_paqLBOCr";
 const STORAGE_BUCKET = "product-images";
 const PAYMENT_NUMBER = "01700-000000"; // Replace with your actual bKash / Nagad number
+const QR_CODE_URL = "https://mrwolfly009.github.io/dripnova-store/"; // Change QR code target link here
 const CART_STORAGE_KEY = "dripnova_bag_v1";
+const FEES_STORAGE_KEY = "dripnova_fees_v1";
+
+const DEFAULT_SIZES = ["S", "M", "L", "XL"];
+const DEFAULT_FEES = {
+  insideDhaka: 70,
+  outsideDhaka: 130,
+  codExtra: 0
+};
 
 const sbClient =
   SUPABASE_URL.startsWith("https://") &&
@@ -17,6 +26,7 @@ let categories = [];
 let products = [];
 let cart = [];
 let orders = [];
+let feeSettings = { ...DEFAULT_FEES };
 
 let currentAuthUser = null;
 let userRole = "visitor";
@@ -24,10 +34,17 @@ let selectedCategory = "All";
 
 let activeDetailProduct = null;
 let activeDetailImageIndex = 0;
-let selectedSize = "M";
+let selectedSize = "";
 
 let quickSizeProductId = null;
-let quickSelectedSize = "M";
+let quickSelectedSize = "";
+
+let draftSizeStock = [
+  { size: "S", qty: 0 },
+  { size: "M", qty: 5 },
+  { size: "L", qty: 2 },
+  { size: "XL", qty: 0 }
+];
 
 let selectedFilesQueue = [];
 let localPreviewUrls = [];
@@ -35,6 +52,7 @@ let isPreparingFiles = false;
 
 let currentSlide = 0;
 let sliderTimer = null;
+let latestReceiptData = null;
 
 // --- Security: HTML Escape Helper ---
 function escapeHtml(value) {
@@ -82,6 +100,180 @@ function requireDatabase() {
   return true;
 }
 
+// --- Size Stock Helpers ---
+function normalizeSizeStock(rawSizeStock, fallbackTotalStock = 0) {
+  const map = new Map();
+
+  if (Array.isArray(rawSizeStock)) {
+    rawSizeStock.forEach(entry => {
+      if (!entry) return;
+      const sz = String(entry.size || "").trim().toUpperCase();
+      if (!sz) return;
+      const qty = Math.max(0, Number(entry.qty) || 0);
+      map.set(sz, (map.get(sz) || 0) + qty);
+    });
+  } else if (rawSizeStock && typeof rawSizeStock === "object") {
+    Object.entries(rawSizeStock).forEach(([szKey, val]) => {
+      const sz = String(szKey || "").trim().toUpperCase();
+      if (!sz) return;
+      const qty = Math.max(0, Number(val) || 0);
+      map.set(sz, qty);
+    });
+  }
+
+  if (map.size === 0) {
+    const baseQty = Math.max(0, Number(fallbackTotalStock) || 0);
+    DEFAULT_SIZES.forEach((sz, idx) => {
+      map.set(sz, idx === 1 ? baseQty : 0);
+    });
+  }
+
+  return Array.from(map.entries()).map(([size, qty]) => ({ size, qty }));
+}
+
+function getTotalStockFromSizes(sizeStockArr) {
+  return (sizeStockArr || []).reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
+}
+
+function getStockForSize(prod, size) {
+  if (!prod) return 0;
+  if (Array.isArray(prod.size_stock) && prod.size_stock.length > 0) {
+    const match = prod.size_stock.find(s => s.size.toUpperCase() === String(size || "").toUpperCase());
+    return match ? Math.max(0, Number(match.qty) || 0) : 0;
+  }
+  return Math.max(0, Number(prod.stock) || 0);
+}
+
+function getFirstAvailableSize(prod) {
+  if (!prod || !Array.isArray(prod.size_stock)) return "";
+  const avail = prod.size_stock.find(s => (Number(s.qty) || 0) > 0);
+  return avail ? avail.size : "";
+}
+
+// --- Delivery & COD Fee Settings ---
+function loadLocalFees() {
+  try {
+    const raw = localStorage.getItem(FEES_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      feeSettings = {
+        insideDhaka: Math.max(0, Number(parsed.insideDhaka) || 0),
+        outsideDhaka: Math.max(0, Number(parsed.outsideDhaka) || 0),
+        codExtra: Math.max(0, Number(parsed.codExtra) || 0)
+      };
+    }
+  } catch {
+    feeSettings = { ...DEFAULT_FEES };
+  }
+}
+
+function saveLocalFees() {
+  try {
+    localStorage.setItem(FEES_STORAGE_KEY, JSON.stringify(feeSettings));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function syncFeeInputs() {
+  const inEl = document.getElementById("feeInsideDhaka");
+  const outEl = document.getElementById("feeOutsideDhaka");
+  const codEl = document.getElementById("feeCodExtra");
+  if (inEl) inEl.value = feeSettings.insideDhaka;
+  if (outEl) outEl.value = feeSettings.outsideDhaka;
+  if (codEl) codEl.value = feeSettings.codExtra;
+}
+
+async function loadFeeSettings() {
+  loadLocalFees();
+  syncFeeInputs();
+
+  if (!sbClient) return;
+
+  const { data, error } = await sbClient
+    .from("store_settings")
+    .select("*")
+    .eq("id", 1)
+    .maybeSingle();
+
+  if (!error && data) {
+    feeSettings = {
+      insideDhaka: Math.max(0, Number(data.inside_dhaka_fee ?? feeSettings.insideDhaka) || 0),
+      outsideDhaka: Math.max(0, Number(data.outside_dhaka_fee ?? feeSettings.outsideDhaka) || 0),
+      codExtra: Math.max(0, Number(data.cod_extra_fee ?? feeSettings.codExtra) || 0)
+    };
+    saveLocalFees();
+    syncFeeInputs();
+    updateCart();
+  }
+}
+
+async function saveFeeSettings(e) {
+  e.preventDefault();
+  if (userRole !== "admin") {
+    showToast("Admin access only.", "error");
+    return;
+  }
+
+  const nextFees = {
+    insideDhaka: Math.max(0, Number(document.getElementById("feeInsideDhaka").value) || 0),
+    outsideDhaka: Math.max(0, Number(document.getElementById("feeOutsideDhaka").value) || 0),
+    codExtra: Math.max(0, Number(document.getElementById("feeCodExtra").value) || 0)
+  };
+
+  const btn = document.getElementById("saveFeesBtn");
+  if (btn) btn.disabled = true;
+
+  try {
+    if (sbClient) {
+      const { error } = await sbClient
+        .from("store_settings")
+        .upsert({
+          id: 1,
+          inside_dhaka_fee: nextFees.insideDhaka,
+          outside_dhaka_fee: nextFees.outsideDhaka,
+          cod_extra_fee: nextFees.codExtra
+        });
+
+      if (error && !error.message.includes("store_settings")) {
+        throw new Error(error.message);
+      }
+    }
+
+    feeSettings = nextFees;
+    saveLocalFees();
+    updateCart();
+    showToast("Delivery & COD fees updated!", "success");
+  } catch (err) {
+    feeSettings = nextFees;
+    saveLocalFees();
+    updateCart();
+    showToast("Saved locally (DB table optional): " + err.message, "info");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function getCalculatedFees(subtotal) {
+  if (!subtotal || subtotal <= 0) {
+    return { deliveryFee: 0, codFee: 0, total: 0 };
+  }
+  const zone = document.getElementById("deliveryZone")?.value || "inside_dhaka";
+  const method = document.getElementById("payMethod")?.value || "COD";
+
+  const deliveryFee = zone === "outside_dhaka"
+    ? feeSettings.outsideDhaka
+    : feeSettings.insideDhaka;
+
+  const codFee = method === "COD" ? feeSettings.codExtra : 0;
+
+  return {
+    deliveryFee,
+    codFee,
+    total: subtotal + deliveryFee + codFee
+  };
+}
+
 // --- Persistent Cart (localStorage) ---
 function loadCartFromStorage() {
   try {
@@ -90,7 +282,7 @@ function loadCartFromStorage() {
     cart = Array.isArray(parsed)
       ? parsed.filter(i => i && i.id && i.qty > 0).map(i => ({
           id: Number(i.id),
-          size: i.size || "M",
+          size: String(i.size || "M").toUpperCase(),
           qty: Number(i.qty) || 1
         }))
       : [];
@@ -117,7 +309,9 @@ function applyPaymentNumberLabel() {
 // --- Initialization ---
 async function initApp() {
   applyPaymentNumberLabel();
-  handlePaymentChange();
+  renderDraftSizeBuilder();
+  loadFeeSettings();
+  handleDeliveryOrPaymentChange();
   loadCartFromStorage();
   renderFilterChips();
   renderProducts();
@@ -154,6 +348,7 @@ async function retryLoadAll() {
   showToast("Retrying connection...", "info");
   await loadCategories();
   await loadProducts();
+  await loadFeeSettings();
   if (userRole === "admin") {
     await loadOrders();
   }
@@ -232,16 +427,25 @@ async function loadProducts() {
     return;
   }
 
-  products = (data || []).map(item => ({
-    ...item,
-    price: Number(item.price) || 0,
-    stock: Number.isFinite(Number(item.stock)) ? Number(item.stock) : 0,
-    images: Array.isArray(item.images) ? item.images.filter(isSafeUrl) : []
-  }));
+  products = (data || []).map(item => {
+    const normalizedSizes = normalizeSizeStock(item.size_stock, item.stock);
+    const computedStock = Array.isArray(item.size_stock) && item.size_stock.length > 0
+      ? getTotalStockFromSizes(normalizedSizes)
+      : (Number.isFinite(Number(item.stock)) ? Number(item.stock) : getTotalStockFromSizes(normalizedSizes));
+
+    return {
+      ...item,
+      price: Number(item.price) || 0,
+      size_stock: normalizedSizes,
+      stock: computedStock,
+      images: Array.isArray(item.images) ? item.images.filter(isSafeUrl) : []
+    };
+  });
 
   renderHeroSlider();
   renderProducts();
   renderAdminProducts();
+  renderAdminCategories();
   updateCart();
 }
 
@@ -291,7 +495,7 @@ function renderHeroSlider() {
             <div class="featured-hint">Tap photo to view details</div>
             <div class="price">Tk ${p.price}</div>
           </div>
-          <button type="button" class="btn-add" onclick="openQuickSizeModal(${p.id}, true)">Order Now</button>
+          <button type="button" class="btn-add" onclick="openQuickSizeModal(${p.id}, true)">Buy</button>
         </div>
       </div>
     </div>
@@ -372,7 +576,8 @@ function renderFilterChips() {
     <button
       type="button"
       class="filter-chip ${selectedCategory === cat ? "active" : ""}"
-      onclick="selectCategory('${escapeHtml(cat).replace(/'/g, "&#39;")}')"
+      data-cat="${escapeHtml(cat)}"
+      onclick="selectCategory(this.dataset.cat)"
     >
       ${escapeHtml(cat)}
     </button>
@@ -412,7 +617,7 @@ function renderProducts() {
           ${firstImg ? `<img src="${escapeHtml(firstImg)}" alt="${escapeHtml(p.name)}" />` : ""}
           <span class="cat-pill">${escapeHtml(p.category)}</span>
           ${soldOut
-            ? `<span class="soldout-pill">SOLD OUT</span>`
+            ? `<span class="soldout-pill">OUT OF STOCK</span>`
             : `<span class="photo-count-pill">${p.images.length} Photo${p.images.length === 1 ? "" : "s"}</span>`}
         </div>
         <div class="card-body">
@@ -420,8 +625,11 @@ function renderProducts() {
           <div class="card-bottom">
             <span class="price">Tk ${p.price}</span>
             ${soldOut
-              ? `<button type="button" class="btn-disabled" disabled>Sold Out</button>`
-              : `<button type="button" class="btn-add" onclick="openQuickSizeModal(${p.id}, false)">+ Bag</button>`}
+              ? `<button type="button" class="btn-disabled" disabled>Stock Out</button>`
+              : `<div class="card-actions">
+                   <button type="button" class="btn-cart-sm" onclick="openQuickSizeModal(${p.id}, false)">Add to cart</button>
+                   <button type="button" class="btn-buy-sm" onclick="openQuickSizeModal(${p.id}, true)">Buy</button>
+                 </div>`}
           </div>
         </div>
       </div>
@@ -429,28 +637,68 @@ function renderProducts() {
   }).join("");
 }
 
-// --- Quick Size Modal for "+ Bag" ---
+// --- Size Picker Helper (Detail & Quick Modal) ---
+function buildSizeButtonsHtml(prod, activeSz, handlerFnName) {
+  return (prod.size_stock || []).map(s => {
+    const qty = Number(s.qty) || 0;
+    const isOut = qty <= 0;
+    const isActive = !isOut && s.size === activeSz;
+
+    if (isOut) {
+      return `
+        <button
+          type="button"
+          class="size-btn size-btn-stock size-btn-out"
+          disabled
+          title="Out of stock"
+        >
+          <span>${escapeHtml(s.size)}</span>
+          <span class="size-qty-tag">(Out)</span>
+        </button>
+      `;
+    }
+
+    return `
+      <button
+        type="button"
+        class="size-btn size-btn-stock ${isActive ? "active" : ""}"
+        data-size="${escapeHtml(s.size)}"
+        onclick="${handlerFnName}(this, this.dataset.size)"
+      >
+        <span>${escapeHtml(s.size)}</span>
+        <span class="size-qty-tag">(${qty})</span>
+      </button>
+    `;
+  }).join("");
+}
+
+// --- Quick Size Modal for "Add to cart" / "Buy" ---
 function openQuickSizeModal(productId, goToCheckoutAfter = false) {
-  const prod = products.find(p => p.id === productId);
+  const prod = products.find(p => Number(p.id) === Number(productId));
   if (!prod) return;
-  if (prod.stock <= 0) {
-    showToast("This item is currently sold out.", "error");
+
+  const firstAvail = getFirstAvailableSize(prod);
+  if (!firstAvail || prod.stock <= 0) {
+    showToast("This item is currently out of stock.", "error");
     return;
   }
 
-  quickSizeProductId = productId;
-  quickSelectedSize = "M";
+  quickSizeProductId = prod.id;
+  quickSelectedSize = firstAvail;
 
   document.getElementById("quickSizeTitle").textContent = prod.name;
-  document.getElementById("quickSizeMeta").textContent = `Tk ${prod.price} • ${prod.stock} in stock`;
+  document.getElementById("quickSizeMeta").textContent = `Tk ${prod.price} • ${prod.stock} total in stock`;
 
-  document.querySelectorAll("#quickSizeOptions .size-btn").forEach(btn => {
-    btn.classList.toggle("active", btn.textContent === "M");
-  });
+  const optionsEl = document.getElementById("quickSizeOptions");
+  optionsEl.innerHTML = buildSizeButtonsHtml(prod, quickSelectedSize, "pickQuickSize");
 
   const confirmBtn = document.getElementById("quickSizeConfirmBtn");
-  confirmBtn.textContent = goToCheckoutAfter ? "Continue to Order" : "Add to Bag";
+  confirmBtn.textContent = goToCheckoutAfter ? "Buy" : "Add to cart";
   confirmBtn.onclick = () => {
+    if (!quickSelectedSize) {
+      showToast("Please select an available size.", "error");
+      return;
+    }
     const ok = addToCart(quickSizeProductId, quickSelectedSize, 1);
     closeQuickSizeModal();
     if (ok && goToCheckoutAfter) {
@@ -468,18 +716,21 @@ function closeQuickSizeModal() {
 
 function pickQuickSize(btnEl, size) {
   quickSelectedSize = size;
-  document.querySelectorAll("#quickSizeOptions .size-btn").forEach(b => b.classList.remove("active"));
+  document.querySelectorAll("#quickSizeOptions .size-btn:not(:disabled)").forEach(b => b.classList.remove("active"));
   btnEl.classList.add("active");
 }
 
 // --- Product Detail & Fullscreen View ---
 function openProductDetail(id) {
-  const prod = products.find(p => p.id === id);
+  const prod = products.find(p => Number(p.id) === Number(id));
   if (!prod) return;
 
   activeDetailProduct = prod;
   activeDetailImageIndex = 0;
-  selectedSize = "M";
+
+  const firstAvail = getFirstAvailableSize(prod);
+  const hasStock = prod.stock > 0 || Boolean(firstAvail);
+  selectedSize = firstAvail || (prod.size_stock?.[0]?.size || "M");
 
   hideAllMainViews();
   document.getElementById("productDetailView").classList.remove("hidden");
@@ -490,26 +741,38 @@ function openProductDetail(id) {
   document.getElementById("detailDesc").textContent = prod.description || "";
 
   const stockBadge = document.getElementById("detailStockBadge");
-  const addBtn = document.getElementById("detailAddBtn");
+  const cartBtn = document.getElementById("detailAddBtn");
+  const buyBtn = document.getElementById("detailBuyBtn");
 
-  if (prod.stock <= 0) {
-    stockBadge.textContent = "Sold Out";
+  if (!hasStock) {
+    stockBadge.textContent = "Out of Stock";
     stockBadge.className = "stock-pill out";
-    addBtn.disabled = true;
-    addBtn.textContent = "Sold Out";
+    cartBtn.disabled = true;
+    buyBtn.disabled = true;
+    cartBtn.textContent = "Stock Out";
+    buyBtn.textContent = "Stock Out";
   } else {
-    stockBadge.textContent = `${prod.stock} in stock`;
+    const displayStock = Math.max(Number(prod.stock) || 0, getTotalStockFromSizes(prod.size_stock));
+    stockBadge.textContent = `${displayStock} total in stock`;
     stockBadge.className = "stock-pill";
-    addBtn.disabled = false;
-    addBtn.textContent = "Add Selected Size to Bag";
+    cartBtn.disabled = false;
+    buyBtn.disabled = false;
+    cartBtn.textContent = "Add to cart";
+    buyBtn.textContent = "Buy";
   }
 
-  document.querySelectorAll("#sizeSelector .size-btn").forEach(btn => {
-    btn.classList.toggle("active", btn.textContent === "M");
-  });
+  document.getElementById("sizeSelector").innerHTML = buildSizeButtonsHtml(prod, selectedSize, "selectSize");
 
-  addBtn.onclick = () => {
-    if (addToCart(prod.id, selectedSize, 1)) {
+  cartBtn.onclick = () => {
+    const targetProd = activeDetailProduct || prod;
+    const chosen = selectedSize || getFirstAvailableSize(targetProd) || "M";
+    addToCart(targetProd.id, chosen, 1);
+  };
+
+  buyBtn.onclick = () => {
+    const targetProd = activeDetailProduct || prod;
+    const chosen = selectedSize || getFirstAvailableSize(targetProd) || "M";
+    if (addToCart(targetProd.id, chosen, 1)) {
       openOrderPage();
     }
   };
@@ -544,7 +807,7 @@ function selectDetailImage(index) {
 
 function selectSize(btnEl, size) {
   selectedSize = size;
-  document.querySelectorAll("#sizeSelector .size-btn").forEach(b => b.classList.remove("active"));
+  document.querySelectorAll("#sizeSelector .size-btn:not(:disabled)").forEach(b => b.classList.remove("active"));
   btnEl.classList.add("active");
 }
 
@@ -596,41 +859,55 @@ function setupFullscreenSwipe() {
   }, { passive: true });
 }
 
-// --- Cart & Quantity Management ---
-function getTotalQtyInBagForProduct(productId) {
+// --- Cart & Quantity Management (Per-Size Stock Aware) ---
+function getQtyInBagForProductAndSize(productId, size) {
+  const targetSz = String(size || "").toUpperCase();
   return cart
-    .filter(item => item.id === productId)
+    .filter(item => Number(item.id) === Number(productId) && String(item.size || "").toUpperCase() === targetSz)
     .reduce((sum, item) => sum + item.qty, 0);
 }
 
-function addToCart(productId, size = "M", addQty = 1) {
-  const prod = products.find(item => item.id === productId);
+function addToCart(productId, size, addQty = 1) {
+  const prod = products.find(item => Number(item.id) === Number(productId));
   if (!prod) {
     showToast("Product not found.", "error");
     return false;
   }
 
-  if (prod.stock <= 0) {
-    showToast("This product is sold out.", "error");
+  let chosenSize = String(size || getFirstAvailableSize(prod) || "M").toUpperCase();
+  let sizeStockLimit = getStockForSize(prod, chosenSize);
+
+  if (sizeStockLimit <= 0) {
+    const fallbackSize = getFirstAvailableSize(prod);
+    if (fallbackSize) {
+      chosenSize = fallbackSize.toUpperCase();
+      sizeStockLimit = getStockForSize(prod, chosenSize);
+    } else if (Number(prod.stock) > 0) {
+      sizeStockLimit = Number(prod.stock);
+    }
+  }
+
+  if (sizeStockLimit <= 0) {
+    showToast(`Size ${chosenSize} is out of stock.`, "error");
     return false;
   }
 
-  const currentInBag = getTotalQtyInBagForProduct(productId);
-  if (currentInBag + addQty > prod.stock) {
-    showToast(`Only ${prod.stock} left in stock for ${prod.name}.`, "error");
+  const currentInBag = getQtyInBagForProductAndSize(prod.id, chosenSize);
+  if (currentInBag + addQty > sizeStockLimit) {
+    showToast(`Only ${sizeStockLimit} left in size ${chosenSize} for ${prod.name}.`, "error");
     return false;
   }
 
-  const existing = cart.find(item => item.id === productId && item.size === size);
+  const existing = cart.find(item => Number(item.id) === Number(prod.id) && String(item.size).toUpperCase() === chosenSize);
   if (existing) {
     existing.qty += addQty;
   } else {
-    cart.push({ id: productId, size, qty: addQty });
+    cart.push({ id: prod.id, size: chosenSize, qty: addQty });
   }
 
   saveCartToStorage();
   updateCart();
-  showToast(`${prod.name} (${size}) added to bag.`, "success");
+  showToast(`${prod.name} (${chosenSize}) added to cart.`, "success");
   return true;
 }
 
@@ -638,14 +915,15 @@ function changeCartQty(index, delta) {
   const entry = cart[index];
   if (!entry) return;
 
-  const prod = products.find(p => p.id === entry.id);
+  const prod = products.find(p => Number(p.id) === Number(entry.id));
   const nextQty = entry.qty + delta;
 
   if (nextQty <= 0) {
     cart.splice(index, 1);
   } else {
-    if (prod && nextQty > prod.stock) {
-      showToast(`Max available stock is ${prod.stock}.`, "error");
+    const limit = prod ? getStockForSize(prod, entry.size) : 0;
+    if (prod && nextQty > limit) {
+      showToast(`Only ${limit} left in size ${entry.size}.`, "error");
       return;
     }
     entry.qty = nextQty;
@@ -663,61 +941,77 @@ function removeFromCart(index) {
 
 function updateCart() {
   const totalCount = cart.reduce((sum, item) => sum + item.qty, 0);
-  document.getElementById("cartCount").textContent = totalCount;
+  const countEl = document.getElementById("cartCount");
+  if (countEl) countEl.textContent = totalCount;
 
   const list = document.getElementById("cartList");
-  let total = 0;
+  let subtotal = 0;
 
-  if (cart.length === 0) {
-    list.innerHTML = `<p class="sec-sub" style="text-align:center; padding:12px 0;">Your bag is empty.</p>`;
-  } else {
-    list.innerHTML = cart.map((entry, idx) => {
-      const prod = products.find(p => p.id === entry.id);
-      if (!prod) return "";
-      const lineTotal = prod.price * entry.qty;
-      total += lineTotal;
+  if (list) {
+    if (cart.length === 0) {
+      list.innerHTML = `<p class="sec-sub" style="text-align:center; padding:12px 0;">Your cart is empty.</p>`;
+    } else {
+      list.innerHTML = cart.map((entry, idx) => {
+        const prod = products.find(p => Number(p.id) === Number(entry.id));
+        if (!prod) return "";
+        const lineTotal = prod.price * entry.qty;
+        subtotal += lineTotal;
 
-      return `
-        <div class="cart-item">
-          <div>
-            <b>${escapeHtml(prod.name)}</b> <span class="sec-sub">(${escapeHtml(entry.size)})</span><br/>
-            <span class="price" style="font-size:12px;">Tk ${lineTotal}</span>
-            <span class="sec-sub"> • Tk ${prod.price} each</span>
+        return `
+          <div class="cart-item">
+            <div>
+              <b>${escapeHtml(prod.name)}</b> <span class="sec-sub">(${escapeHtml(entry.size)})</span><br/>
+              <span class="price" style="font-size:12px;">Tk ${lineTotal}</span>
+              <span class="sec-sub"> • Tk ${prod.price} each</span>
+            </div>
+            <div class="qty-controls">
+              <button type="button" class="qty-btn" onclick="changeCartQty(${idx}, -1)">-</button>
+              <span class="qty-num">${entry.qty}</span>
+              <button type="button" class="qty-btn" onclick="changeCartQty(${idx}, 1)">+</button>
+              <button type="button" class="remove-btn" onclick="removeFromCart(${idx})">Remove</button>
+            </div>
           </div>
-          <div class="qty-controls">
-            <button type="button" class="qty-btn" onclick="changeCartQty(${idx}, -1)">-</button>
-            <span class="qty-num">${entry.qty}</span>
-            <button type="button" class="qty-btn" onclick="changeCartQty(${idx}, 1)">+</button>
-            <button type="button" class="remove-btn" onclick="removeFromCart(${idx})">Remove</button>
-          </div>
-        </div>
-      `;
-    }).join("");
+        `;
+      }).join("");
+    }
   }
 
-  document.getElementById("cartTotal").textContent = `Tk ${total}`;
+  const fees = getCalculatedFees(subtotal);
+  const subEl = document.getElementById("cartSubtotal");
+  const delEl = document.getElementById("cartDeliveryFee");
+  const codEl = document.getElementById("cartCodFee");
+  const totEl = document.getElementById("cartTotal");
+
+  if (subEl) subEl.textContent = `Tk ${subtotal}`;
+  if (delEl) delEl.textContent = `Tk ${fees.deliveryFee}`;
+  if (codEl) codEl.textContent = `Tk ${fees.codFee}`;
+  if (totEl) totEl.textContent = `Tk ${fees.total}`;
 }
 
 function openOrderPage() {
   hideAllMainViews();
   document.getElementById("orderPageView").classList.remove("hidden");
-  handlePaymentChange();
+  handleDeliveryOrPaymentChange();
   updateCart();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
-function handlePaymentChange() {
-  const method = document.getElementById("payMethod").value;
+function handleDeliveryOrPaymentChange() {
+  const method = document.getElementById("payMethod")?.value || "COD";
   const trxBox = document.getElementById("trxSection");
   const trxInput = document.getElementById("trxInput");
 
-  if (method === "bKash" || method === "Nagad") {
-    trxBox.classList.remove("hidden");
-    trxInput.required = true;
-  } else {
-    trxBox.classList.add("hidden");
-    trxInput.required = false;
+  if (trxBox && trxInput) {
+    if (method === "bKash" || method === "Nagad") {
+      trxBox.classList.remove("hidden");
+      trxInput.required = true;
+    } else {
+      trxBox.classList.add("hidden");
+      trxInput.required = false;
+    }
   }
+
+  updateCart();
 }
 
 function isValidBdPhone(phone) {
@@ -729,13 +1023,14 @@ async function submitOrder(e) {
   if (!requireDatabase()) return;
 
   if (cart.length === 0) {
-    showToast("Add at least one item to your bag first.", "error");
+    showToast("Add at least one item before buying.", "error");
     return;
   }
 
   const name = document.getElementById("cName").value.trim();
   const phone = document.getElementById("cPhone").value.trim();
   const address = document.getElementById("cAddress").value.trim();
+  const zone = document.getElementById("deliveryZone").value;
   const method = document.getElementById("payMethod").value;
   const trx = method === "COD" ? "COD" : document.getElementById("trxInput").value.trim();
 
@@ -756,23 +1051,34 @@ async function submitOrder(e) {
   }));
 
   const orderedItemsSnapshot = cart.map(item => {
-    const foundProd = products.find(p => p.id === item.id);
+    const foundProd = products.find(p => Number(p.id) === Number(item.id));
+    const unitPrice = foundProd ? Number(foundProd.price) || 0 : 0;
     return {
       name: foundProd ? foundProd.name : `Item #${item.id}`,
       size: item.size,
-      qty: item.qty
+      qty: item.qty,
+      unitPrice,
+      lineTotal: unitPrice * item.qty
     };
   });
 
+  const subtotalSnapshot = cart.reduce((sum, item) => {
+    const foundProd = products.find(p => Number(p.id) === Number(item.id));
+    return sum + (foundProd ? foundProd.price * item.qty : 0);
+  }, 0);
+
+  const feesSnapshot = getCalculatedFees(subtotalSnapshot);
+  const zoneLabel = zone === "outside_dhaka" ? "Outside Dhaka" : "Inside Dhaka";
+
   const submitBtn = document.getElementById("confirmOrderBtn");
   submitBtn.disabled = true;
-  submitBtn.textContent = "Placing Order...";
+  submitBtn.textContent = "Confirming Buy...";
 
   try {
     const { data, error } = await sbClient.rpc("place_order", {
       p_customer_name: name,
       p_phone: phone,
-      p_address: address,
+      p_address: `${address} [${zoneLabel}]`,
       p_payment_method: method,
       p_trx_id: trx,
       p_items: itemsPayload
@@ -783,23 +1089,29 @@ async function submitOrder(e) {
     }
 
     const created = Array.isArray(data) ? data[0] : data;
+    const rpcTotal = Number(created?.out_total);
+    const finalTotal = Number.isFinite(rpcTotal) && rpcTotal > 0
+      ? Math.max(rpcTotal, feesSnapshot.total)
+      : feesSnapshot.total;
 
     cart = [];
     saveCartToStorage();
     updateCart();
     e.target.reset();
-    handlePaymentChange();
+    handleDeliveryOrPaymentChange();
     await loadProducts();
 
     showReceiptView({
       orderNumber: created?.out_order_number || `#${created?.out_order_id || ""}`,
       customerName: name,
       phone,
-      address,
+      address: `${address} (${zoneLabel})`,
       items: orderedItemsSnapshot,
       paymentMethod: method,
       trxId: trx,
-      total: created?.out_total ?? 0,
+      deliveryFee: feesSnapshot.deliveryFee,
+      codFee: feesSnapshot.codFee,
+      total: finalTotal,
       status: created?.out_status || "Pending"
     });
 
@@ -808,25 +1120,272 @@ async function submitOrder(e) {
     showToast(err.message || "Could not place order.", "error");
   } finally {
     submitBtn.disabled = false;
-    submitBtn.textContent = "Confirm Order";
+    submitBtn.textContent = "Confirm Buy";
   }
+}
+
+// --- Real Scannable QR Code Generator (Version 2 / 25x25, Byte Mode, Error Correction L) ---
+const QR_GF_EXP = new Uint8Array(512);
+const QR_GF_LOG = new Uint8Array(256);
+(() => {
+  let x = 1;
+  for (let i = 0; i < 255; i++) {
+    QR_GF_EXP[i] = x;
+    QR_GF_LOG[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i++) {
+    QR_GF_EXP[i] = QR_GF_EXP[i - 255];
+  }
+})();
+
+function qrGfMul(a, b) {
+  if (a === 0 || b === 0) return 0;
+  return QR_GF_EXP[(QR_GF_LOG[a] + QR_GF_LOG[b]) % 255];
+}
+
+function qrRsGeneratorPoly(ecLen) {
+  let poly = [1];
+  for (let i = 0; i < ecLen; i++) {
+    const next = new Array(poly.length + 1).fill(0);
+    for (let j = 0; j < poly.length; j++) {
+      next[j] ^= poly[j];
+      next[j + 1] ^= qrGfMul(poly[j], QR_GF_EXP[i]);
+    }
+    poly = next;
+  }
+  return poly;
+}
+
+function qrRsEncode(dataBytes, ecLen) {
+  const gen = qrRsGeneratorPoly(ecLen);
+  const rem = new Array(ecLen).fill(0);
+  for (let i = 0; i < dataBytes.length; i++) {
+    const factor = dataBytes[i] ^ rem[0];
+    rem.shift();
+    rem.push(0);
+    for (let j = 0; j < ecLen; j++) {
+      rem[j] ^= qrGfMul(gen[j + 1], factor);
+    }
+  }
+  return rem;
+}
+
+function buildRealQrMatrix(rawText) {
+  const encoder = new TextEncoder();
+  let bytes = Array.from(encoder.encode(String(rawText || "https://dripnova.store")));
+  // Version 2-L holds up to 32 data bytes (10 EC bytes)
+  if (bytes.length > 32) {
+    bytes = bytes.slice(0, 32);
+  }
+
+  const bits = [];
+  const pushBits = (val, len) => {
+    for (let i = len - 1; i >= 0; i--) {
+      bits.push(((val >>> i) & 1) === 1);
+    }
+  };
+
+  // Mode 0100 (Byte mode) + 8-bit character count for Version 2
+  pushBits(0b0100, 4);
+  pushBits(bytes.length, 8);
+  bytes.forEach(b => pushBits(b, 8));
+
+  const totalDataBytes = 34;
+  const maxDataBits = totalDataBytes * 8;
+  const termLen = Math.min(4, maxDataBits - bits.length);
+  if (termLen > 0) pushBits(0, termLen);
+  while (bits.length % 8 !== 0) bits.push(false);
+
+  const padBytes = [0xec, 0x11];
+  let padIdx = 0;
+  while (bits.length < maxDataBits) {
+    pushBits(padBytes[padIdx % 2], 8);
+    padIdx++;
+  }
+
+  const dataCodewords = [];
+  for (let i = 0; i < maxDataBits; i += 8) {
+    let cw = 0;
+    for (let b = 0; b < 8; b++) {
+      if (bits[i + b]) cw |= 1 << (7 - b);
+    }
+    dataCodewords.push(cw);
+  }
+
+  const ecCodewords = qrRsEncode(dataCodewords, 10);
+  const fullStream = [...dataCodewords, ...ecCodewords];
+  const streamBits = [];
+  fullStream.forEach(cw => {
+    for (let b = 7; b >= 0; b--) {
+      streamBits.push(((cw >>> b) & 1) === 1);
+    }
+  });
+
+  const size = 25; // Version 2 = 25x25
+  const grid = Array.from({ length: size }, () => Array(size).fill(null));
+  const isFunc = Array.from({ length: size }, () => Array(size).fill(false));
+
+  const setFunc = (r, c, dark) => {
+    if (r >= 0 && r < size && c >= 0 && c < size) {
+      grid[r][c] = dark;
+      isFunc[r][c] = true;
+    }
+  };
+
+  const drawFinder = (r0, c0) => {
+    for (let r = -1; r <= 7; r++) {
+      for (let c = -1; c <= 7; c++) {
+        const rr = r0 + r;
+        const cc = c0 + c;
+        if (rr < 0 || rr >= size || cc < 0 || cc >= size) continue;
+        const inBox = r >= 0 && r <= 6 && c >= 0 && c <= 6;
+        const border = r === 0 || r === 6 || c === 0 || c === 6;
+        const center = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+        setFunc(rr, cc, inBox && (border || center));
+      }
+    }
+  };
+
+  drawFinder(0, 0);
+  drawFinder(0, size - 7);
+  drawFinder(size - 7, 0);
+
+  // Alignment pattern at (18, 18) for Version 2
+  for (let r = -2; r <= 2; r++) {
+    for (let c = -2; c <= 2; c++) {
+      const dark = Math.abs(r) === 2 || Math.abs(c) === 2 || (r === 0 && c === 0);
+      setFunc(18 + r, 18 + c, dark);
+    }
+  }
+
+  // Timing patterns
+  for (let i = 8; i < size - 8; i++) {
+    setFunc(6, i, i % 2 === 0);
+    setFunc(i, 6, i % 2 === 0);
+  }
+
+  // Dark module at (17, 8)
+  setFunc(17, 8, true);
+
+  // Reserve format info cells
+  for (let i = 0; i < 9; i++) {
+    if (!isFunc[8][i]) isFunc[8][i] = true;
+    if (!isFunc[i][8]) isFunc[i][8] = true;
+  }
+  for (let i = 0; i < 8; i++) {
+    isFunc[8][size - 1 - i] = true;
+    isFunc[size - 1 - i][8] = true;
+  }
+
+  // Place data bits in zigzag upward/downward columns
+  let bitCursor = 0;
+  let upward = true;
+  for (let col = size - 1; col >= 1; col -= 2) {
+    if (col === 6) col = 5;
+    for (let step = 0; step < size; step++) {
+      const r = upward ? size - 1 - step : step;
+      for (let dc = 0; dc <= 1; dc++) {
+        const c = col - dc;
+        if (isFunc[r][c]) continue;
+        const bit = streamBits[bitCursor++] || false;
+        // Apply mask 0: (r + c) % 2 === 0
+        const masked = ((r + c) % 2 === 0) ? !bit : bit;
+        grid[r][c] = masked;
+      }
+    }
+    upward = !upward;
+  }
+
+  // Format bits for EC Level L (01) and Mask 0 (000) -> 0x2352
+  const formatVal = 0x2352;
+  const formatBits = [];
+  for (let i = 14; i >= 0; i--) {
+    formatBits.push(((formatVal >>> i) & 1) === 1);
+  }
+
+  const aroundTopLeftRow = [0, 1, 2, 3, 4, 5, 7, 8, 8, 8, 8, 8, 8, 8, 8];
+  const aroundTopLeftCol = [8, 8, 8, 8, 8, 8, 8, 8, 7, 5, 4, 3, 2, 1, 0];
+  for (let i = 0; i < 15; i++) {
+    grid[aroundTopLeftRow[i]][aroundTopLeftCol[i]] = formatBits[i];
+  }
+
+  for (let i = 0; i < 8; i++) {
+    grid[size - 1 - i][8] = formatBits[i];
+  }
+  for (let i = 0; i < 7; i++) {
+    grid[8][size - 7 + i] = formatBits[8 + i];
+  }
+
+  return grid;
+}
+
+function generateQrDataUrl(text) {
+  const matrix = buildRealQrMatrix(text);
+  const count = matrix.length;
+  const quiet = 3;
+  const scale = 8;
+  const pxSize = (count + quiet * 2) * scale;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = pxSize;
+  canvas.height = pxSize;
+  const ctx = canvas.getContext("2d");
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, pxSize, pxSize);
+
+  ctx.fillStyle = "#111113";
+  for (let r = 0; r < count; r++) {
+    for (let c = 0; c < count; c++) {
+      if (matrix[r][c]) {
+        ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
+      }
+    }
+  }
+
+  return canvas.toDataURL("image/png");
 }
 
 function showReceiptView(info) {
   hideAllMainViews();
   document.getElementById("orderSuccessView").classList.remove("hidden");
 
-  const itemsText = Array.isArray(info.items) && info.items.length > 0
-    ? info.items.map(i => `${i.name} (${i.size} x${i.qty})`).join(" • ")
-    : "Selected Store Items";
+  const isCod = String(info.paymentMethod || "").toUpperCase() === "COD";
+  const paymentBadgeText = isCod ? "PENDING" : "PAID";
+  const qrTargetUrl = (typeof QR_CODE_URL === "string" && QR_CODE_URL.trim())
+    ? QR_CODE_URL.trim()
+    : window.location.href;
+  const qrCaption = "Dripnova-store";
+  const qrDataUrl = generateQrDataUrl(qrTargetUrl);
 
-  const barcodeBars = Array.from({ length: 22 }, (_, idx) => {
-    const cls = idx % 4 === 0 ? "wide" : idx % 3 === 0 ? "thin" : "";
-    return `<span class="${cls}"></span>`;
-  }).join("");
+  latestReceiptData = {
+    ...info,
+    paymentBadgeText,
+    qrTargetUrl,
+    qrCaption,
+    qrDataUrl
+  };
+
+  const itemsList = Array.isArray(info.items) && info.items.length > 0 ? info.items : [];
+  const itemsHtml = itemsList.length > 0
+    ? itemsList.map(i => {
+        const qty = Number(i.qty) || 1;
+        const lineAmt = Number.isFinite(Number(i.lineTotal))
+          ? Number(i.lineTotal)
+          : (Number(i.unitPrice) || 0) * qty;
+        return `
+          <div class="ticket-item-line">
+            <span class="ticket-item-name">${escapeHtml(i.name)} (${escapeHtml(i.size)} x${qty})</span>
+            <span class="ticket-item-price">${lineAmt > 0 ? `Tk ${lineAmt}` : `${qty} pcs`}</span>
+          </div>
+        `;
+      }).join("")
+    : `<div class="ticket-item-line"><span class="ticket-item-name">Selected Store Items</span></div>`;
 
   document.getElementById("receiptCard").innerHTML = `
-    <div class="ticket-card">
+    <div id="printableSlipCard" class="ticket-card">
       <div class="ticket-perf-edge"></div>
       <div class="ticket-punch-hole"></div>
 
@@ -845,12 +1404,17 @@ function showReceiptView(info) {
         <div class="ticket-hero-block">
           <div class="ticket-hero-title">Order Confirmed</div>
           <div class="ticket-hero-sub">Dripnova • Digital Order Slip</div>
-          <span class="ticket-stamp">${escapeHtml(info.status || "Pending")}</span>
+          <span class="ticket-stamp ${isCod ? "" : "paid"}">${paymentBadgeText}</span>
         </div>
 
         <div class="ticket-note-line">
           THANK YOU, ${escapeHtml(info.customerName)} — SAVE YOUR ORDER NO FOR TRACKING
         </div>
+
+        <hr class="ticket-dashed" />
+
+        <div class="ticket-section-label">ORDER ITEMS</div>
+        <div class="ticket-items-list">${itemsHtml}</div>
 
         <hr class="ticket-dashed" />
 
@@ -864,21 +1428,25 @@ function showReceiptView(info) {
             <span class="ticket-val">${escapeHtml(info.address)}</span>
           </div>
           <div class="ticket-row">
-            <span class="ticket-key">ITEMS</span>
-            <span class="ticket-val">${escapeHtml(itemsText)}</span>
+            <span class="ticket-key">DELIVERY</span>
+            <span class="ticket-val">Tk ${Number(info.deliveryFee) || 0}</span>
+          </div>
+          <div class="ticket-row">
+            <span class="ticket-key">COD EXTRA</span>
+            <span class="ticket-val">Tk ${Number(info.codFee) || 0}</span>
           </div>
           <div class="ticket-row">
             <span class="ticket-key">PAYMENT</span>
-            <span class="ticket-val">${escapeHtml(info.paymentMethod)} • Trx: ${escapeHtml(info.trxId)}</span>
+            <span class="ticket-val">${escapeHtml(info.paymentMethod)} (${paymentBadgeText}) • Trx: ${escapeHtml(info.trxId)}</span>
           </div>
         </div>
 
         <hr class="ticket-dashed" />
 
         <div class="ticket-bottom">
-          <div class="ticket-barcode-box">
-            <div class="ticket-bars">${barcodeBars}</div>
-            <div class="ticket-barcode-code">${escapeHtml(info.orderNumber)} • BDT</div>
+          <div class="ticket-qr-box">
+            <img src="${qrDataUrl}" alt="Dripnova-store QR Code" class="ticket-qr-img" />
+            <div class="ticket-qr-code">${escapeHtml(qrCaption)}</div>
           </div>
 
           <div class="ticket-total-box">
@@ -888,9 +1456,222 @@ function showReceiptView(info) {
         </div>
       </div>
     </div>
+
+    <button type="button" class="download-slip-btn" onclick="downloadReceiptImage()">
+      Download Slip (Image)
+    </button>
   `;
 
   window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function wrapCanvasText(ctx, text, maxWidth) {
+  const words = String(text || "").split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [""];
+  const lines = [];
+  let current = words[0];
+
+  for (let i = 1; i < words.length; i++) {
+    const test = current + " " + words[i];
+    if (ctx.measureText(test).width <= maxWidth) {
+      current = test;
+    } else {
+      lines.push(current);
+      current = words[i];
+    }
+  }
+  lines.push(current);
+  return lines;
+}
+
+function downloadReceiptImage() {
+  if (!latestReceiptData) {
+    showToast("No receipt available to download.", "error");
+    return;
+  }
+
+  const info = latestReceiptData;
+  const items = Array.isArray(info.items) ? info.items : [];
+  const scale = 2;
+  const width = 440;
+  const leftX = 48;
+  const rightX = width - 24;
+  const contentW = rightX - leftX;
+
+  const measureCanvas = document.createElement("canvas");
+  const mCtx = measureCanvas.getContext("2d");
+
+  const addrLines = wrapCanvasText(mCtx, info.address || "", contentW - 105);
+  const itemsHeight = Math.max(28, items.length * 26 + 16);
+  const extraAddrHeight = Math.max(0, (addrLines.length - 1) * 18);
+  const totalHeight = 450 + itemsHeight + extraAddrHeight;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width * scale;
+  canvas.height = totalHeight * scale;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale);
+
+  ctx.fillStyle = "#f3efe6";
+  ctx.fillRect(0, 0, width, totalHeight);
+
+  ctx.fillStyle = "#e7e1d3";
+  ctx.fillRect(0, 0, 26, totalHeight);
+  ctx.strokeStyle = "#b8b09e";
+  ctx.setLineDash([5, 5]);
+  ctx.beginPath();
+  ctx.moveTo(26, 0);
+  ctx.lineTo(26, totalHeight);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.fillStyle = "#111113";
+  ctx.beginPath();
+  ctx.arc(13, 108, 5, 0, Math.PI * 2);
+  ctx.fill();
+
+  let y = 30;
+
+  ctx.fillStyle = "#27272a";
+  ctx.font = "bold 12px monospace";
+  ctx.textAlign = "left";
+  ctx.fillText("DRIPNOVA • OFFICIAL PASS", leftX, y);
+  ctx.textAlign = "right";
+  ctx.fillText(`N° ${info.orderNumber}`, rightX, y);
+
+  y += 18;
+  ctx.textAlign = "left";
+  ctx.fillText("ORDER CONFIRMED", leftX, y);
+
+  y += 34;
+  ctx.fillStyle = "#141416";
+  ctx.font = "italic bold 30px Georgia, serif";
+  ctx.fillText("Order Confirmed", leftX, y);
+
+  y += 22;
+  ctx.fillStyle = "#27272a";
+  ctx.font = "italic 16px Georgia, serif";
+  ctx.fillText("Dripnova • Digital Order Slip", leftX, y);
+
+  y += 16;
+  const stampColor = info.paymentBadgeText === "PAID" ? "#15803d" : "#b91c1c";
+  ctx.strokeStyle = stampColor;
+  ctx.fillStyle = stampColor;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(leftX, y, 96, 24);
+  ctx.font = "bold 12px monospace";
+  ctx.textAlign = "center";
+  ctx.fillText(info.paymentBadgeText, leftX + 48, y + 16);
+  ctx.textAlign = "left";
+
+  y += 42;
+  ctx.fillStyle = "#27272a";
+  ctx.font = "bold 12px monospace";
+  const thankLines = wrapCanvasText(ctx, `THANK YOU, ${info.customerName} — SAVE YOUR ORDER NO FOR TRACKING`, contentW);
+  thankLines.forEach(line => {
+    ctx.fillText(line, leftX, y);
+    y += 16;
+  });
+
+  y += 4;
+  ctx.strokeStyle = "#9ca3af";
+  ctx.setLineDash([5, 5]);
+  ctx.beginPath();
+  ctx.moveTo(leftX, y);
+  ctx.lineTo(rightX, y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  y += 20;
+  ctx.fillStyle = "#3f3f46";
+  ctx.font = "bold 12px monospace";
+  ctx.fillText("ORDER ITEMS", leftX, y);
+  y += 20;
+
+  ctx.font = "bold 13px monospace";
+  items.forEach(item => {
+    const qty = Number(item.qty) || 1;
+    const amt = Number.isFinite(Number(item.lineTotal))
+      ? Number(item.lineTotal)
+      : (Number(item.unitPrice) || 0) * qty;
+    ctx.fillStyle = "#18181b";
+    ctx.textAlign = "left";
+    ctx.fillText(`${item.name} (${item.size} x${qty})`, leftX, y);
+    ctx.textAlign = "right";
+    ctx.fillText(amt > 0 ? `Tk ${amt}` : `${qty} pcs`, rightX, y);
+    y += 24;
+  });
+
+  y += 2;
+  ctx.strokeStyle = "#9ca3af";
+  ctx.setLineDash([5, 5]);
+  ctx.beginPath();
+  ctx.moveTo(leftX, y);
+  ctx.lineTo(rightX, y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  y += 20;
+  const rows = [
+    ["PHONE", String(info.phone || "")],
+    ["ADDRESS", String(info.address || "")],
+    ["DELIVERY", `Tk ${Number(info.deliveryFee) || 0}`],
+    ["COD EXTRA", `Tk ${Number(info.codFee) || 0}`],
+    ["PAYMENT", `${info.paymentMethod} (${info.paymentBadgeText}) • Trx: ${info.trxId}`]
+  ];
+
+  rows.forEach(([k, v]) => {
+    const wrapped = wrapCanvasText(ctx, v, contentW - 100);
+    ctx.fillStyle = "#3f3f46";
+    ctx.font = "bold 12px monospace";
+    ctx.textAlign = "left";
+    ctx.fillText(k, leftX, y);
+
+    ctx.fillStyle = "#18181b";
+    ctx.font = "bold 12.5px monospace";
+    ctx.textAlign = "right";
+    wrapped.forEach((line, idx) => {
+      ctx.fillText(line, rightX, y + idx * 17);
+    });
+    y += Math.max(22, wrapped.length * 17 + 4);
+  });
+
+  y += 4;
+  ctx.strokeStyle = "#9ca3af";
+  ctx.setLineDash([5, 5]);
+  ctx.beginPath();
+  ctx.moveTo(leftX, y);
+  ctx.lineTo(rightX, y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  y += 16;
+  const qrImg = new Image();
+  qrImg.onload = () => {
+    ctx.drawImage(qrImg, leftX, y, 88, 88);
+
+    ctx.fillStyle = "#27272a";
+    ctx.font = "bold 11.5px monospace";
+    ctx.textAlign = "left";
+    ctx.fillText(info.qrCaption || "Dripnova-store", leftX, y + 104);
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#3f3f46";
+    ctx.font = "bold 12px monospace";
+    ctx.fillText("TOTAL PAYABLE", rightX, y + 26);
+
+    ctx.fillStyle = "#c2410c";
+    ctx.font = "bold 24px monospace";
+    ctx.fillText(`Tk ${Number(info.total) || 0}`, rightX, y + 54);
+
+    const link = document.createElement("a");
+    link.download = `DRIPNOVA-Slip-${String(info.orderNumber || "Order").replace(/[^a-zA-Z0-9-_]/g, "")}.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+
+    showToast("Slip image downloaded!", "success");
+  };
+  qrImg.src = info.qrDataUrl;
 }
 
 // --- Auth & View Navigation ---
@@ -924,6 +1705,7 @@ async function loginUser(e) {
   showToast("Logged in successfully.", "success");
 
   if (userRole === "admin") {
+    await loadFeeSettings();
     await loadOrders();
     openAdminView();
   } else {
@@ -961,6 +1743,8 @@ async function openAdminView() {
   }
   hideAllMainViews();
   document.getElementById("adminView").classList.remove("hidden");
+  renderDraftSizeBuilder();
+  await loadFeeSettings();
   await loadCategories();
   await loadProducts();
   await loadOrders();
@@ -976,6 +1760,7 @@ function renderCategorySelect() {
 
 function renderAdminCategories() {
   const box = document.getElementById("adminCategoryList");
+  if (!box) return;
   if (categories.length === 0) {
     box.innerHTML = `<p class="sec-sub">No categories created yet.</p>`;
     return;
@@ -988,7 +1773,15 @@ function renderAdminCategories() {
           <b>${escapeHtml(c.name)}</b><br/>
           <span class="sec-sub">${linkedCount} product(s)</span>
         </div>
-        <button type="button" class="remove-btn" onclick="deleteCategory(${c.id}, '${escapeHtml(c.name).replace(/'/g, "&#39;")}')">Delete</button>
+        <button
+          type="button"
+          class="remove-btn"
+          data-id="${c.id}"
+          data-name="${escapeHtml(c.name)}"
+          onclick="deleteCategory(Number(this.dataset.id), this.dataset.name)"
+        >
+          Delete
+        </button>
       </div>
     `;
   }).join("");
@@ -1031,6 +1824,56 @@ async function deleteCategory(id, catName) {
 
   showToast("Category deleted.", "success");
   await loadCategories();
+}
+
+// --- Admin: Per-Size Stock Builder ---
+function renderDraftSizeBuilder() {
+  const container = document.getElementById("sizeStockRows");
+  if (!container) return;
+
+  container.innerHTML = draftSizeStock.map((item, idx) => `
+    <div class="size-stock-item">
+      <span class="size-stock-label">${escapeHtml(item.size)}</span>
+      <input
+        type="number"
+        min="0"
+        value="${Number(item.qty) || 0}"
+        class="size-stock-input"
+        onchange="updateDraftSizeQty(${idx}, this.value)"
+      />
+    </div>
+  `).join("");
+}
+
+function updateDraftSizeQty(idx, val) {
+  if (!draftSizeStock[idx]) return;
+  draftSizeStock[idx].qty = Math.max(0, Number(val) || 0);
+}
+
+function addCustomSizeRow() {
+  const nameInput = document.getElementById("customSizeInput");
+  const qtyInput = document.getElementById("customSizeQty");
+  if (!nameInput || !qtyInput) return;
+
+  const sz = nameInput.value.trim().toUpperCase();
+  const qty = Math.max(0, Number(qtyInput.value) || 0);
+
+  if (!sz) {
+    showToast("Enter a size name first (e.g. XXL).", "error");
+    return;
+  }
+
+  const existingIdx = draftSizeStock.findIndex(s => s.size.toUpperCase() === sz);
+  if (existingIdx >= 0) {
+    draftSizeStock[existingIdx].qty = qty;
+  } else {
+    draftSizeStock.push({ size: sz, qty });
+  }
+
+  nameInput.value = "";
+  qtyInput.value = "0";
+  renderDraftSizeBuilder();
+  showToast(`Size ${sz} set to ${qty}.`, "success");
 }
 
 // --- Client-Side Image Compression & Storage Upload ---
@@ -1212,7 +2055,16 @@ async function addProduct(e) {
     return;
   }
 
-  const stockVal = Math.max(0, Number(document.getElementById("pStock").value) || 0);
+  const cleanSizes = draftSizeStock
+    .map(s => ({ size: String(s.size || "").trim().toUpperCase(), qty: Math.max(0, Number(s.qty) || 0) }))
+    .filter(s => Boolean(s.size));
+
+  if (cleanSizes.length === 0) {
+    showToast("Add at least one size.", "error");
+    return;
+  }
+
+  const totalStockVal = getTotalStockFromSizes(cleanSizes);
   const priceVal = Number(document.getElementById("pPrice").value);
   if (priceVal <= 0) {
     showToast("Price must be greater than 0.", "error");
@@ -1235,7 +2087,8 @@ async function addProduct(e) {
     const productPayload = {
       name: document.getElementById("pName").value.trim().toUpperCase(),
       price: priceVal,
-      stock: stockVal,
+      stock: totalStockVal,
+      size_stock: cleanSizes,
       category: document.getElementById("pCat").value,
       description: document.getElementById("pDesc").value.trim(),
       featured: document.getElementById("pFeatured").checked,
@@ -1253,7 +2106,14 @@ async function addProduct(e) {
     document.getElementById("uploadPreviewStrip").innerHTML = "";
     statusText.textContent = "No photos selected";
     e.target.reset();
-    document.getElementById("pStock").value = "10";
+
+    draftSizeStock = [
+      { size: "S", qty: 0 },
+      { size: "M", qty: 5 },
+      { size: "L", qty: 2 },
+      { size: "XL", qty: 0 }
+    ];
+    renderDraftSizeBuilder();
 
     await loadProducts();
     showToast("Product published!", "success");
@@ -1265,24 +2125,33 @@ async function addProduct(e) {
   }
 }
 
-// --- Admin: Stock, Featured & Delete Product ---
-async function adjustStock(id, delta) {
+// --- Admin: Per-Size Stock Adjust, Featured & Delete Product ---
+async function adjustSizeStock(productId, sizeName, delta) {
   if (!requireDatabase() || userRole !== "admin") return;
-  const prod = products.find(p => p.id === id);
+  const prod = products.find(p => Number(p.id) === Number(productId));
   if (!prod) return;
 
-  const nextStock = Math.max(0, prod.stock + delta);
+  const updatedSizes = (prod.size_stock || []).map(s => {
+    if (s.size.toUpperCase() === String(sizeName).toUpperCase()) {
+      return { ...s, qty: Math.max(0, (Number(s.qty) || 0) + delta) };
+    }
+    return { ...s };
+  });
+
+  const nextTotalStock = getTotalStockFromSizes(updatedSizes);
+
   const { error } = await sbClient
     .from("products")
-    .update({ stock: nextStock })
-    .eq("id", id);
+    .update({ size_stock: updatedSizes, stock: nextTotalStock })
+    .eq("id", productId);
 
   if (error) {
-    showToast("Stock update failed: " + error.message, "error");
+    showToast("Size stock update failed: " + error.message, "error");
     return;
   }
+
   await loadProducts();
-  showToast(`Stock updated: ${nextStock}`, "success");
+  showToast(`${sizeName} stock updated.`, "success");
 }
 
 async function toggleFeatured(id, currentStatus) {
@@ -1304,7 +2173,7 @@ async function deleteProduct(id) {
   if (!requireDatabase() || userRole !== "admin") return;
   if (!confirm("Delete this product and its storage photos permanently?")) return;
 
-  const target = products.find(p => p.id === id);
+  const target = products.find(p => Number(p.id) === Number(id));
 
   const { error } = await sbClient
     .from("products")
@@ -1326,31 +2195,58 @@ async function deleteProduct(id) {
 
 function renderAdminProducts() {
   const container = document.getElementById("adminProductList");
+  if (!container) return;
   if (products.length === 0) {
     container.innerHTML = `<p class="sec-sub">No products in database.</p>`;
     return;
   }
 
-  container.innerHTML = products.map(p => `
-    <div class="admin-prod-row">
-      <div>
-        <b>${escapeHtml(p.name)}</b><br/>
-        <span class="sec-sub">Tk ${p.price} • ${escapeHtml(p.category)} • Stock: <b>${p.stock}</b></span>
+  container.innerHTML = products.map(p => {
+    const sizeChipsHtml = (p.size_stock || []).map(s => {
+      const q = Number(s.qty) || 0;
+      return `
+        <span class="admin-size-pill ${q <= 0 ? "zero" : ""}">
+          <b>${escapeHtml(s.size)}</b>: ${q <= 0 ? "Stock out" : q}
+          <button
+            type="button"
+            class="mini-step-btn"
+            data-pid="${p.id}"
+            data-sz="${escapeHtml(s.size)}"
+            onclick="adjustSizeStock(Number(this.dataset.pid), this.dataset.sz, -1)"
+          >-</button>
+          <button
+            type="button"
+            class="mini-step-btn"
+            data-pid="${p.id}"
+            data-sz="${escapeHtml(s.size)}"
+            onclick="adjustSizeStock(Number(this.dataset.pid), this.dataset.sz, 1)"
+          >+</button>
+        </span>
+      `;
+    }).join("");
+
+    return `
+      <div class="admin-prod-row" style="flex-direction:column; align-items:stretch;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div>
+            <b>${escapeHtml(p.name)}</b><br/>
+            <span class="sec-sub">Tk ${p.price} • ${escapeHtml(p.category)} • Total Stock: <b>${p.stock}</b></span>
+          </div>
+          <div class="row-actions">
+            <button
+              type="button"
+              class="feat-toggle ${p.featured ? "active" : ""}"
+              onclick="toggleFeatured(${p.id}, ${p.featured})"
+            >
+              ${p.featured ? "In Slider" : "Slider"}
+            </button>
+            <button type="button" class="remove-btn" onclick="deleteProduct(${p.id})">Delete</button>
+          </div>
+        </div>
+        <div class="admin-size-chips">${sizeChipsHtml}</div>
       </div>
-      <div class="row-actions">
-        <button type="button" class="qty-btn" onclick="adjustStock(${p.id}, -1)">-</button>
-        <button type="button" class="qty-btn" onclick="adjustStock(${p.id}, 1)">+</button>
-        <button
-          type="button"
-          class="feat-toggle ${p.featured ? "active" : ""}"
-          onclick="toggleFeatured(${p.id}, ${p.featured})"
-        >
-          ${p.featured ? "In Slider" : "Slider"}
-        </button>
-        <button type="button" class="remove-btn" onclick="deleteProduct(${p.id})">Delete</button>
-      </div>
-    </div>
-  `).join("");
+    `;
+  }).join("");
 }
 
 // --- Admin: Orders Management (Status & Delete) ---
@@ -1391,6 +2287,7 @@ async function deleteOrder(orderId) {
 
 function renderOrders() {
   const box = document.getElementById("ordersContainer");
+  if (!box) return;
   if (orders.length === 0) {
     box.innerHTML = `<p class="sec-sub">No orders yet.</p>`;
     return;
