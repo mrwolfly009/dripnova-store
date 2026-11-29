@@ -6,6 +6,7 @@ const PAYMENT_NUMBER = "01700-000000"; // Replace with your actual bKash / Nagad
 const QR_CODE_URL = "https://mrwolfly009.github.io/dripnova-store/"; // Change QR code target link here
 const CART_STORAGE_KEY = "dripnova_bag_v1";
 const FEES_STORAGE_KEY = "dripnova_fees_v1";
+const LAST_RECEIPT_KEY = "dripnova_last_receipt_v1";
 
 const DEFAULT_SIZES = ["S", "M", "L", "XL"];
 const DEFAULT_FEES = {
@@ -235,20 +236,20 @@ async function saveFeeSettings(e) {
           cod_extra_fee: nextFees.codExtra
         });
 
-      if (error && !error.message.includes("store_settings")) {
+      if (error) {
         throw new Error(error.message);
       }
+    } else {
+      throw new Error("Database is not connected");
     }
 
     feeSettings = nextFees;
     saveLocalFees();
     updateCart();
-    showToast("Delivery & COD fees updated!", "success");
+    showToast("Delivery & COD fees saved for all customers.", "success");
   } catch (err) {
-    feeSettings = nextFees;
-    saveLocalFees();
-    updateCart();
-    showToast("Saved locally (DB table optional): " + err.message, "info");
+    syncFeeInputs();
+    showToast("Fees NOT saved: " + err.message + ". Customers will not see this change.", "error");
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -258,12 +259,14 @@ function getCalculatedFees(subtotal) {
   if (!subtotal || subtotal <= 0) {
     return { deliveryFee: 0, codFee: 0, total: 0 };
   }
-  const zone = document.getElementById("deliveryZone")?.value || "inside_dhaka";
-  const method = document.getElementById("payMethod")?.value || "COD";
+  const zone = document.getElementById("deliveryZone")?.value || "";
+  const method = document.getElementById("payMethod")?.value || "";
 
   const deliveryFee = zone === "outside_dhaka"
     ? feeSettings.outsideDhaka
-    : feeSettings.insideDhaka;
+    : zone === "inside_dhaka"
+      ? feeSettings.insideDhaka
+      : 0;
 
   const codFee = method === "COD" ? feeSettings.codExtra : 0;
 
@@ -318,6 +321,7 @@ async function initApp() {
   renderHeroSlider();
   updateCart();
   setupFullscreenSwipe();
+  refreshLastReceiptBtn();
 
   if (!sbClient) {
     showErrorBanner("Supabase client is missing.");
@@ -436,6 +440,7 @@ async function loadProducts() {
     return {
       ...item,
       price: Number(item.price) || 0,
+      category: item.category || "",
       size_stock: normalizedSizes,
       stock: computedStock,
       images: Array.isArray(item.images) ? item.images.filter(isSafeUrl) : []
@@ -446,6 +451,7 @@ async function loadProducts() {
   renderProducts();
   renderAdminProducts();
   renderAdminCategories();
+  pruneCart();
   updateCart();
 }
 
@@ -614,7 +620,7 @@ function renderProducts() {
     return `
       <div class="card ${soldOut ? "card-soldout" : ""}">
         <div class="card-img-wrap" onclick="openProductDetail(${p.id})">
-          ${firstImg ? `<img src="${escapeHtml(firstImg)}" alt="${escapeHtml(p.name)}" />` : ""}
+          ${firstImg ? `<img src="${escapeHtml(firstImg)}" alt="${escapeHtml(p.name)}" loading="lazy" />` : ""}
           <span class="cat-pill">${escapeHtml(p.category)}</span>
           ${soldOut
             ? `<span class="soldout-pill">OUT OF STOCK</span>`
@@ -733,6 +739,7 @@ function openProductDetail(id) {
   selectedSize = firstAvail || (prod.size_stock?.[0]?.size || "M");
 
   hideAllMainViews();
+  pushView();
   document.getElementById("productDetailView").classList.remove("hidden");
 
   document.getElementById("detailCatTag").textContent = prod.category;
@@ -794,6 +801,7 @@ function renderDetailGallery() {
     <img
       src="${escapeHtml(src)}"
       alt="Photo ${idx + 1}"
+      loading="lazy"
       class="thumb-img ${idx === activeDetailImageIndex ? "active" : ""}"
       onclick="selectDetailImage(${idx})"
     />
@@ -933,6 +941,31 @@ function changeCartQty(index, delta) {
   updateCart();
 }
 
+function pruneCart() {
+  if (products.length === 0) return false;
+  const before = cart.length;
+  let clamped = false;
+
+  cart = cart.filter(item => {
+    const prod = products.find(p => Number(p.id) === Number(item.id));
+    if (!prod) return false;
+    const limit = getStockForSize(prod, item.size);
+    if (limit <= 0) return false;
+    if (item.qty > limit) {
+      item.qty = limit;
+      clamped = true;
+    }
+    return true;
+  });
+
+  const changed = cart.length !== before || clamped;
+  if (changed) {
+    saveCartToStorage();
+    showToast("Some bag items were removed or reduced because of stock changes.", "info");
+  }
+  return changed;
+}
+
 function removeFromCart(index) {
   cart.splice(index, 1);
   saveCartToStorage();
@@ -990,6 +1023,7 @@ function updateCart() {
 
 function openOrderPage() {
   hideAllMainViews();
+  pushView();
   document.getElementById("orderPageView").classList.remove("hidden");
   handleDeliveryOrPaymentChange();
   updateCart();
@@ -997,7 +1031,7 @@ function openOrderPage() {
 }
 
 function handleDeliveryOrPaymentChange() {
-  const method = document.getElementById("payMethod")?.value || "COD";
+  const method = document.getElementById("payMethod")?.value || "";
   const trxBox = document.getElementById("trxSection");
   const trxInput = document.getElementById("trxInput");
 
@@ -1008,6 +1042,7 @@ function handleDeliveryOrPaymentChange() {
     } else {
       trxBox.classList.add("hidden");
       trxInput.required = false;
+      trxInput.value = "";
     }
   }
 
@@ -1022,6 +1057,7 @@ async function submitOrder(e) {
   e.preventDefault();
   if (!requireDatabase()) return;
 
+  pruneCart();
   if (cart.length === 0) {
     showToast("Add at least one item before buying.", "error");
     return;
@@ -1036,6 +1072,11 @@ async function submitOrder(e) {
 
   if (!method || !["COD", "bKash", "Nagad"].includes(method)) {
     showToast("Please select a payment method first.", "error");
+    return;
+  }
+
+  if (!zone) {
+    showToast("Please select a delivery area.", "error");
     return;
   }
 
@@ -1078,10 +1119,11 @@ async function submitOrder(e) {
     const { data, error } = await sbClient.rpc("place_order", {
       p_customer_name: name,
       p_phone: phone,
-      p_address: `${address} [${zoneLabel}]`,
+      p_address: address,
       p_payment_method: method,
       p_trx_id: trx,
-      p_items: itemsPayload
+      p_items: itemsPayload,
+      p_delivery_zone: zone
     });
 
     if (error) {
@@ -1090,9 +1132,9 @@ async function submitOrder(e) {
 
     const created = Array.isArray(data) ? data[0] : data;
     const rpcTotal = Number(created?.out_total);
-    const finalTotal = Number.isFinite(rpcTotal) && rpcTotal > 0
-      ? Math.max(rpcTotal, feesSnapshot.total)
-      : feesSnapshot.total;
+    const finalTotal = Number.isFinite(rpcTotal) && rpcTotal > 0 ? rpcTotal : feesSnapshot.total;
+    const finalDelivery = created?.out_delivery_fee != null ? Number(created.out_delivery_fee) : feesSnapshot.deliveryFee;
+    const finalCod = created?.out_cod_fee != null ? Number(created.out_cod_fee) : feesSnapshot.codFee;
 
     cart = [];
     saveCartToStorage();
@@ -1109,8 +1151,8 @@ async function submitOrder(e) {
       items: orderedItemsSnapshot,
       paymentMethod: method,
       trxId: trx,
-      deliveryFee: feesSnapshot.deliveryFee,
-      codFee: feesSnapshot.codFee,
+      deliveryFee: finalDelivery,
+      codFee: finalCod,
       total: finalTotal,
       status: created?.out_status || "Pending"
     });
@@ -1118,255 +1160,83 @@ async function submitOrder(e) {
     showToast("Order confirmed!", "success");
   } catch (err) {
     showToast(err.message || "Could not place order.", "error");
+    loadProducts();
   } finally {
     submitBtn.disabled = false;
     submitBtn.textContent = "Confirm Buy";
   }
 }
 
-// --- Real Scannable QR Code Generator (Version 2 / 25x25, Byte Mode, Error Correction L) ---
-const QR_GF_EXP = new Uint8Array(512);
-const QR_GF_LOG = new Uint8Array(256);
-(() => {
-  let x = 1;
-  for (let i = 0; i < 255; i++) {
-    QR_GF_EXP[i] = x;
-    QR_GF_LOG[x] = i;
-    x <<= 1;
-    if (x & 0x100) x ^= 0x11d;
-  }
-  for (let i = 255; i < 512; i++) {
-    QR_GF_EXP[i] = QR_GF_EXP[i - 255];
-  }
-})();
-
-function qrGfMul(a, b) {
-  if (a === 0 || b === 0) return 0;
-  return QR_GF_EXP[(QR_GF_LOG[a] + QR_GF_LOG[b]) % 255];
-}
-
-function qrRsGeneratorPoly(ecLen) {
-  let poly = [1];
-  for (let i = 0; i < ecLen; i++) {
-    const next = new Array(poly.length + 1).fill(0);
-    for (let j = 0; j < poly.length; j++) {
-      next[j] ^= poly[j];
-      next[j + 1] ^= qrGfMul(poly[j], QR_GF_EXP[i]);
-    }
-    poly = next;
-  }
-  return poly;
-}
-
-function qrRsEncode(dataBytes, ecLen) {
-  const gen = qrRsGeneratorPoly(ecLen);
-  const rem = new Array(ecLen).fill(0);
-  for (let i = 0; i < dataBytes.length; i++) {
-    const factor = dataBytes[i] ^ rem[0];
-    rem.shift();
-    rem.push(0);
-    for (let j = 0; j < ecLen; j++) {
-      rem[j] ^= qrGfMul(gen[j + 1], factor);
-    }
-  }
-  return rem;
-}
-
-function buildRealQrMatrix(rawText) {
-  const encoder = new TextEncoder();
-  let bytes = Array.from(encoder.encode(String(rawText || "https://dripnova.store")));
-  // Version 2-L holds up to 32 data bytes (10 EC bytes)
-  if (bytes.length > 32) {
-    bytes = bytes.slice(0, 32);
-  }
-
-  const bits = [];
-  const pushBits = (val, len) => {
-    for (let i = len - 1; i >= 0; i--) {
-      bits.push(((val >>> i) & 1) === 1);
-    }
-  };
-
-  // Mode 0100 (Byte mode) + 8-bit character count for Version 2
-  pushBits(0b0100, 4);
-  pushBits(bytes.length, 8);
-  bytes.forEach(b => pushBits(b, 8));
-
-  const totalDataBytes = 34;
-  const maxDataBits = totalDataBytes * 8;
-  const termLen = Math.min(4, maxDataBits - bits.length);
-  if (termLen > 0) pushBits(0, termLen);
-  while (bits.length % 8 !== 0) bits.push(false);
-
-  const padBytes = [0xec, 0x11];
-  let padIdx = 0;
-  while (bits.length < maxDataBits) {
-    pushBits(padBytes[padIdx % 2], 8);
-    padIdx++;
-  }
-
-  const dataCodewords = [];
-  for (let i = 0; i < maxDataBits; i += 8) {
-    let cw = 0;
-    for (let b = 0; b < 8; b++) {
-      if (bits[i + b]) cw |= 1 << (7 - b);
-    }
-    dataCodewords.push(cw);
-  }
-
-  const ecCodewords = qrRsEncode(dataCodewords, 10);
-  const fullStream = [...dataCodewords, ...ecCodewords];
-  const streamBits = [];
-  fullStream.forEach(cw => {
-    for (let b = 7; b >= 0; b--) {
-      streamBits.push(((cw >>> b) & 1) === 1);
-    }
-  });
-
-  const size = 25; // Version 2 = 25x25
-  const grid = Array.from({ length: size }, () => Array(size).fill(null));
-  const isFunc = Array.from({ length: size }, () => Array(size).fill(false));
-
-  const setFunc = (r, c, dark) => {
-    if (r >= 0 && r < size && c >= 0 && c < size) {
-      grid[r][c] = dark;
-      isFunc[r][c] = true;
-    }
-  };
-
-  const drawFinder = (r0, c0) => {
-    for (let r = -1; r <= 7; r++) {
-      for (let c = -1; c <= 7; c++) {
-        const rr = r0 + r;
-        const cc = c0 + c;
-        if (rr < 0 || rr >= size || cc < 0 || cc >= size) continue;
-        const inBox = r >= 0 && r <= 6 && c >= 0 && c <= 6;
-        const border = r === 0 || r === 6 || c === 0 || c === 6;
-        const center = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        setFunc(rr, cc, inBox && (border || center));
-      }
-    }
-  };
-
-  drawFinder(0, 0);
-  drawFinder(0, size - 7);
-  drawFinder(size - 7, 0);
-
-  // Alignment pattern at (18, 18) for Version 2
-  for (let r = -2; r <= 2; r++) {
-    for (let c = -2; c <= 2; c++) {
-      const dark = Math.abs(r) === 2 || Math.abs(c) === 2 || (r === 0 && c === 0);
-      setFunc(18 + r, 18 + c, dark);
-    }
-  }
-
-  // Timing patterns
-  for (let i = 8; i < size - 8; i++) {
-    setFunc(6, i, i % 2 === 0);
-    setFunc(i, 6, i % 2 === 0);
-  }
-
-  // Dark module at (17, 8)
-  setFunc(17, 8, true);
-
-  // Reserve format info cells
-  for (let i = 0; i < 9; i++) {
-    if (!isFunc[8][i]) isFunc[8][i] = true;
-    if (!isFunc[i][8]) isFunc[i][8] = true;
-  }
-  for (let i = 0; i < 8; i++) {
-    isFunc[8][size - 1 - i] = true;
-    isFunc[size - 1 - i][8] = true;
-  }
-
-  // Place data bits in zigzag upward/downward columns
-  let bitCursor = 0;
-  let upward = true;
-  for (let col = size - 1; col >= 1; col -= 2) {
-    if (col === 6) col = 5;
-    for (let step = 0; step < size; step++) {
-      const r = upward ? size - 1 - step : step;
-      for (let dc = 0; dc <= 1; dc++) {
-        const c = col - dc;
-        if (isFunc[r][c]) continue;
-        const bit = streamBits[bitCursor++] || false;
-        // Apply mask 0: (r + c) % 2 === 0
-        const masked = ((r + c) % 2 === 0) ? !bit : bit;
-        grid[r][c] = masked;
-      }
-    }
-    upward = !upward;
-  }
-
-  // Format bits for EC Level L (01) and Mask 0 (000) -> 0x2352
-  const formatVal = 0x2352;
-  const formatBits = [];
-  for (let i = 14; i >= 0; i--) {
-    formatBits.push(((formatVal >>> i) & 1) === 1);
-  }
-
-  const aroundTopLeftRow = [0, 1, 2, 3, 4, 5, 7, 8, 8, 8, 8, 8, 8, 8, 8];
-  const aroundTopLeftCol = [8, 8, 8, 8, 8, 8, 8, 8, 7, 5, 4, 3, 2, 1, 0];
-  for (let i = 0; i < 15; i++) {
-    grid[aroundTopLeftRow[i]][aroundTopLeftCol[i]] = formatBits[i];
-  }
-
-  for (let i = 0; i < 8; i++) {
-    grid[size - 1 - i][8] = formatBits[i];
-  }
-  for (let i = 0; i < 7; i++) {
-    grid[8][size - 7 + i] = formatBits[8 + i];
-  }
-
-  return grid;
-}
-
+// --- QR Code (qrcode-generator library, loaded in index.html) ---
 function generateQrDataUrl(text) {
-  const matrix = buildRealQrMatrix(text);
-  const count = matrix.length;
-  const quiet = 3;
-  const scale = 8;
-  const pxSize = (count + quiet * 2) * scale;
-
-  const canvas = document.createElement("canvas");
-  canvas.width = pxSize;
-  canvas.height = pxSize;
-  const ctx = canvas.getContext("2d");
-
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, pxSize, pxSize);
-
-  ctx.fillStyle = "#111113";
-  for (let r = 0; r < count; r++) {
-    for (let c = 0; c < count; c++) {
-      if (matrix[r][c]) {
-        ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
-      }
-    }
+  if (typeof window.qrcode !== "function") {
+    showToast("QR library unavailable right now.", "info");
+    return "";
   }
+  try {
+    const qr = window.qrcode(0, "M");
+    qr.addData(String(text || window.location.href));
+    qr.make();
+    return qr.createDataURL(8, 12);
+  } catch {
+    return "";
+  }
+}
 
-  return canvas.toDataURL("image/png");
+// --- Last receipt (kept on this device) ---
+function saveLastReceipt(info) {
+  try {
+    localStorage.setItem(LAST_RECEIPT_KEY, JSON.stringify(info));
+  } catch {
+    // Ignore storage errors
+  }
+  refreshLastReceiptBtn();
+}
+
+function refreshLastReceiptBtn() {
+  const btn = document.getElementById("lastReceiptBtn");
+  if (!btn) return;
+  let has = false;
+  try {
+    has = Boolean(localStorage.getItem(LAST_RECEIPT_KEY));
+  } catch {
+    has = false;
+  }
+  btn.classList.toggle("hidden", !has);
+}
+
+function viewLastReceipt() {
+  try {
+    const raw = localStorage.getItem(LAST_RECEIPT_KEY);
+    if (raw) showReceiptView(JSON.parse(raw));
+  } catch {
+    showToast("Could not open the last slip.", "error");
+  }
 }
 
 function showReceiptView(info) {
   hideAllMainViews();
+  pushView();
   document.getElementById("orderSuccessView").classList.remove("hidden");
 
   const isCod = String(info.paymentMethod || "").toUpperCase() === "COD";
-  const paymentBadgeText = isCod ? "PENDING" : "PAID";
+  const paymentBadgeText = isCod ? "PENDING" : "VERIFYING";
   const qrTargetUrl = (typeof QR_CODE_URL === "string" && QR_CODE_URL.trim())
     ? QR_CODE_URL.trim()
     : window.location.href;
   const qrCaption = "Dripnova-store";
   const qrDataUrl = generateQrDataUrl(qrTargetUrl);
 
-  latestReceiptData = {
+  const receiptObj = {
     ...info,
     paymentBadgeText,
     qrTargetUrl,
     qrCaption,
     qrDataUrl
   };
+
+  latestReceiptData = receiptObj;
+  saveLastReceipt(receiptObj);
 
   const itemsList = Array.isArray(info.items) && info.items.length > 0 ? info.items : [];
   const itemsHtml = itemsList.length > 0
@@ -1404,7 +1274,7 @@ function showReceiptView(info) {
         <div class="ticket-hero-block">
           <div class="ticket-hero-title">Order Confirmed</div>
           <div class="ticket-hero-sub">Dripnova • Digital Order Slip</div>
-          <span class="ticket-stamp ${isCod ? "" : "paid"}">${paymentBadgeText}</span>
+          <span class="ticket-stamp ${isCod ? "" : "verifying"}">${paymentBadgeText}</span>
         </div>
 
         <div class="ticket-note-line">
@@ -1445,7 +1315,7 @@ function showReceiptView(info) {
 
         <div class="ticket-bottom">
           <div class="ticket-qr-box">
-            <img src="${qrDataUrl}" alt="Dripnova-store QR Code" class="ticket-qr-img" />
+            ${qrDataUrl ? `<img src="${qrDataUrl}" alt="Dripnova-store QR Code" class="ticket-qr-img" />` : ""}
             <div class="ticket-qr-code">${escapeHtml(qrCaption)}</div>
           </div>
 
@@ -1554,7 +1424,7 @@ function downloadReceiptImage() {
   ctx.fillText("Dripnova • Digital Order Slip", leftX, y);
 
   y += 16;
-  const stampColor = info.paymentBadgeText === "PAID" ? "#15803d" : "#b91c1c";
+  const stampColor = info.paymentBadgeText === "VERIFYING" ? "#b45309" : "#b91c1c";
   ctx.strokeStyle = stampColor;
   ctx.fillStyle = stampColor;
   ctx.lineWidth = 2;
@@ -1648,7 +1518,7 @@ function downloadReceiptImage() {
   y += 16;
   const qrImg = new Image();
   qrImg.onload = () => {
-    ctx.drawImage(qrImg, leftX, y, 88, 88);
+    if (qrImg.naturalWidth) ctx.drawImage(qrImg, leftX, y, 88, 88);
 
     ctx.fillStyle = "#27272a";
     ctx.font = "bold 11.5px monospace";
@@ -1671,7 +1541,8 @@ function downloadReceiptImage() {
 
     showToast("Slip image downloaded!", "success");
   };
-  qrImg.src = info.qrDataUrl;
+  qrImg.onerror = qrImg.onload;
+  qrImg.src = info.qrDataUrl || "data:,";
 }
 
 // --- Auth & View Navigation ---
@@ -1730,8 +1601,29 @@ function hideAllMainViews() {
   document.getElementById("adminView").classList.add("hidden");
 }
 
+function pushView() {
+  try {
+    if (!history.state || !history.state.dn) history.pushState({ dn: 1 }, "");
+  } catch {
+    // Ignore history errors
+  }
+}
+
+window.addEventListener("popstate", () => {
+  closeFullscreenViewer();
+  closeQuickSizeModal();
+  closeLoginModal();
+  hideAllMainViews();
+  document.getElementById("visitorView").classList.remove("hidden");
+});
+
 function goHomeView(e) {
   if (e) e.preventDefault();
+  try {
+    if (history.state && history.state.dn) history.replaceState(null, "");
+  } catch {
+    // Ignore history errors
+  }
   hideAllMainViews();
   document.getElementById("visitorView").classList.remove("hidden");
 }
@@ -1742,6 +1634,7 @@ async function openAdminView() {
     return;
   }
   hideAllMainViews();
+  pushView();
   document.getElementById("adminView").classList.remove("hidden");
   renderDraftSizeBuilder();
   await loadFeeSettings();
@@ -2075,8 +1968,8 @@ async function addProduct(e) {
   const statusText = document.getElementById("uploadStatusText");
   publishBtn.disabled = true;
 
+  let uploadedUrls = [];
   try {
-    let uploadedUrls = [];
     if (selectedFilesQueue.length > 0) {
       statusText.textContent = "Uploading photos to storage...";
       uploadedUrls = await uploadImagesToStorage(selectedFilesQueue);
@@ -2118,6 +2011,7 @@ async function addProduct(e) {
     await loadProducts();
     showToast("Product published!", "success");
   } catch (err) {
+    if (uploadedUrls.length > 0) await deleteProductStorageFiles(uploadedUrls);
     showToast("Publish failed: " + err.message, "error");
     statusText.textContent = "Upload failed.";
   } finally {
@@ -2131,19 +2025,11 @@ async function adjustSizeStock(productId, sizeName, delta) {
   const prod = products.find(p => Number(p.id) === Number(productId));
   if (!prod) return;
 
-  const updatedSizes = (prod.size_stock || []).map(s => {
-    if (s.size.toUpperCase() === String(sizeName).toUpperCase()) {
-      return { ...s, qty: Math.max(0, (Number(s.qty) || 0) + delta) };
-    }
-    return { ...s };
+  const { error } = await sbClient.rpc("adjust_size_stock", {
+    p_product_id: productId,
+    p_size: sizeName,
+    p_delta: delta
   });
-
-  const nextTotalStock = getTotalStockFromSizes(updatedSizes);
-
-  const { error } = await sbClient
-    .from("products")
-    .update({ size_stock: updatedSizes, stock: nextTotalStock })
-    .eq("id", productId);
 
   if (error) {
     showToast("Size stock update failed: " + error.message, "error");
@@ -2249,17 +2135,27 @@ function renderAdminProducts() {
   }).join("");
 }
 
-// --- Admin: Orders Management (Status & Delete) ---
+// --- Admin: Orders Management (Status, Filter & Delete) ---
+const ORDER_STATUSES = ["Pending", "Confirmed", "Shipped", "Delivered", "Cancelled"];
+
+function getZoneLabel(zone) {
+  if (zone === "outside_dhaka") return "Outside Dhaka";
+  if (zone === "inside_dhaka") return "Inside Dhaka";
+  return "";
+}
+
 async function updateOrderStatus(orderId, newStatus) {
   if (!requireDatabase() || userRole !== "admin") return;
 
-  const { error } = await sbClient
+  const { data, error } = await sbClient
     .from("orders")
     .update({ status: newStatus })
-    .eq("id", orderId);
+    .eq("id", orderId)
+    .select();
 
-  if (error) {
-    showToast("Status update failed: " + error.message, "error");
+  if (error || !data || data.length === 0) {
+    showToast("Status update failed: " + (error ? error.message : "no permission"), "error");
+    await loadOrders();
     return;
   }
 
@@ -2271,13 +2167,14 @@ async function deleteOrder(orderId) {
   if (!requireDatabase() || userRole !== "admin") return;
   if (!confirm("Delete this order permanently?")) return;
 
-  const { error } = await sbClient
+  const { data, error } = await sbClient
     .from("orders")
     .delete()
-    .eq("id", orderId);
+    .eq("id", orderId)
+    .select();
 
-  if (error) {
-    showToast("Could not delete order: " + error.message, "error");
+  if (error || !data || data.length === 0) {
+    showToast("Could not delete order: " + (error ? error.message : "no permission"), "error");
     return;
   }
 
@@ -2293,11 +2190,23 @@ function renderOrders() {
     return;
   }
 
-  const statuses = ["Pending", "Confirmed", "Shipped", "Delivered", "Cancelled"];
+  const filterEl = document.getElementById("orderStatusFilter");
+  const filter = filterEl ? filterEl.value : "All";
+  const list = filter === "All" ? orders : orders.filter(o => (o.status || "Pending") === filter);
 
-  box.innerHTML = orders.map(o => {
+  if (list.length === 0) {
+    box.innerHTML = `<p class="sec-sub">No ${escapeHtml(filter)} orders.</p>`;
+    return;
+  }
+
+  box.innerHTML = list.map(o => {
     const currentStatus = o.status || "Pending";
     const orderCode = o.order_number || `#${o.id}`;
+    const when = o.created_at ? new Date(o.created_at).toLocaleString() : "";
+    const zone = getZoneLabel(o.delivery_zone);
+    const feeLine = zone
+      ? `<div class="sec-sub" style="margin-top:4px;">${escapeHtml(zone)} • Delivery Tk ${Number(o.delivery_fee) || 0} • COD Tk ${Number(o.cod_fee) || 0}</div>`
+      : "";
 
     return `
       <div class="order-card">
@@ -2305,7 +2214,11 @@ function renderOrders() {
           <b>${escapeHtml(orderCode)} • ${escapeHtml(o.customer_name)}</b>
           <span class="status-badge status-${escapeHtml(currentStatus.toLowerCase())}">${escapeHtml(currentStatus)}</span>
         </div>
-        <div class="sec-sub" style="margin-top:4px;">${escapeHtml(o.phone)} • ${escapeHtml(o.address)}</div>
+        <div class="sec-sub" style="margin-top:4px;">${escapeHtml(when)}</div>
+        <div class="sec-sub" style="margin-top:4px;">
+          <a href="tel:${escapeHtml(o.phone)}" style="color:#ff6a3d; font-weight:700;">${escapeHtml(o.phone)}</a> • ${escapeHtml(o.address)}
+        </div>
+        ${feeLine}
         <div class="sec-sub" style="margin-top:6px; color:#d4d4d8;">Items: ${escapeHtml(o.items_summary)}</div>
         <div style="margin-top:8px; display:flex; justify-content:space-between; align-items:center;">
           <span><b>${escapeHtml(o.payment_method)}</b> • Trx: ${escapeHtml(o.trx_id || "N/A")}</span>
@@ -2313,13 +2226,68 @@ function renderOrders() {
         </div>
         <div class="order-admin-bar">
           <select class="status-select" onchange="updateOrderStatus(${o.id}, this.value)">
-            ${statuses.map(st => `<option value="${st}" ${currentStatus === st ? "selected" : ""}>${st}</option>`).join("")}
+            ${ORDER_STATUSES.map(st => `<option value="${st}" ${currentStatus === st ? "selected" : ""}>${st}</option>`).join("")}
           </select>
           <button type="button" class="remove-btn" onclick="deleteOrder(${o.id})">Delete Order</button>
         </div>
       </div>
     `;
   }).join("");
+}
+
+// --- Customer: Track Order ---
+async function trackOrder(e) {
+  e.preventDefault();
+  if (!requireDatabase()) return;
+
+  const orderNo = document.getElementById("trackOrderNo").value.trim().toUpperCase();
+  const phone = document.getElementById("trackPhone").value.trim();
+  const box = document.getElementById("trackResult");
+  const btn = document.getElementById("trackBtn");
+
+  if (!isValidBdPhone(phone)) {
+    showToast("Enter a valid 11-digit BD number (01XXXXXXXXX).", "error");
+    return;
+  }
+
+  btn.disabled = true;
+  box.innerHTML = `<p class="sec-sub">Checking...</p>`;
+
+  try {
+    const { data, error } = await sbClient.rpc("track_order", {
+      p_order_number: orderNo,
+      p_phone: phone
+    });
+    if (error) throw new Error(error.message);
+
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) {
+      box.innerHTML = `<p class="sec-sub">No order found. Check the order number and phone number.</p>`;
+      return;
+    }
+
+    const status = row.out_status || "Pending";
+    const when = row.out_created_at ? new Date(row.out_created_at).toLocaleString() : "";
+    box.innerHTML = `
+      <div class="cart-item" style="flex-direction:column; align-items:stretch; gap:6px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <b>${escapeHtml(row.out_order_number)}</b>
+          <span class="status-badge status-${escapeHtml(String(status).toLowerCase())}">${escapeHtml(status)}</span>
+        </div>
+        <span class="sec-sub">${escapeHtml(when)}</span>
+        <span class="sec-sub" style="color:#d4d4d8;">Items: ${escapeHtml(row.out_items_summary)}</span>
+        <div style="display:flex; justify-content:space-between;">
+          <span class="sec-sub">${escapeHtml(row.out_payment_method)}</span>
+          <span class="price">Tk ${Number(row.out_total) || 0}</span>
+        </div>
+      </div>
+    `;
+  } catch (err) {
+    box.innerHTML = "";
+    showToast("Could not check order: " + err.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 initApp();
