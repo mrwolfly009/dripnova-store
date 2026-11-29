@@ -1340,3 +1340,17 @@ textarea {
   letter-spacing: 0.5px;
   cursor: pointer;
 }
+
+select:invalid {
+  color: #71717a;
+}
+
+select option {
+  color: #ffffff;
+  background: #0d0d10;
+}
+
+.ticket-stamp.verifying {
+  color: #b45309;
+  border-color: #b45309;
+}
