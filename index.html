@@ -4,11 +4,32 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DRIPNOVA | Mobile Store</title>
+  <meta name="description" content="Shop DRIPNOVA t-shirts online. Cash on delivery, bKash and Nagad accepted. Delivery inside and outside Dhaka." />
+  <meta name="theme-color" content="#0d0d0f" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="DRIPNOVA" />
+  <meta property="og:title" content="DRIPNOVA | Mobile Store" />
+  <meta property="og:description" content="Shop DRIPNOVA t-shirts online. Cash on delivery, bKash and Nagad accepted." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23ff5722'/%3E%3Ctext x='32' y='45' font-size='38' font-family='Arial' font-weight='800' text-anchor='middle' fill='%230d0d0f'%3ED%3C/text%3E%3C/svg%3E" />
+
+  <!--
+    SECURITY: Content-Security-Policy.
+    - Only this site's own files may run as scripts (libraries are now self-hosted: supabase.min.js, qrcode.min.js).
+    - The page may only talk to YOUR Supabase project. If you ever change SUPABASE_URL in app.js, change it here too.
+    - The googletagmanager / facebook hosts are only used if you fill ANALYTICS ids in app.js. Remove them if you never use analytics.
+  -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://connect.facebook.net; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self'; connect-src 'self' https://oejoimubkwwmucwxjjka.supabase.co wss://oejoimubkwwmucwxjjka.supabase.co https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://www.facebook.com https://connect.facebook.net; object-src 'none'; base-uri 'self'; form-action 'self'" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+
+  <link rel="preconnect" href="https://oejoimubkwwmucwxjjka.supabase.co" crossorigin />
   <link rel="stylesheet" href="style.css" />
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+  <!-- Self-hosted libraries (no third-party CDN). 'defer' = they never block the first paint. Order matters. -->
+  <script src="supabase.min.js" defer></script>
+  <script src="qrcode.min.js" defer></script>
+  <script src="app.js" defer></script>
 </head>
 <body>
+  <noscript><p style="padding:20px; text-align:center; color:#f4f4f6;">Please enable JavaScript to use the DRIPNOVA store.</p></noscript>
 
   <!-- TOP HEADER -->
   <header class="header">
@@ -29,6 +50,7 @@
 
   <!-- VISITOR STOREFRONT VIEW -->
   <main id="visitorView" class="container">
+    <h1 class="sr-only">DRIPNOVA T-shirt Store</h1>
 
     <!-- TOP FEATURED CAROUSEL SLIDER -->
     <section id="heroSlider" class="hero-slider">
@@ -51,17 +73,6 @@
       <div id="productGrid" class="grid-2"></div>
     </section>
 
-    <!-- TRACK ORDER -->
-    <section id="trackSection" class="order-card" style="margin-top:14px;">
-      <h3 style="font-size:14px; font-weight:800; color:#ff6a3d; margin-bottom:6px;">TRACK YOUR ORDER</h3>
-      <form onsubmit="trackOrder(event)" class="form-group">
-        <input id="trackOrderNo" type="text" placeholder="Order Number (e.g. DN-260101-0001)" required />
-        <input id="trackPhone" type="tel" placeholder="Mobile Number (01XXXXXXXXX)" pattern="01[3-9][0-9]{8}" required />
-        <button id="trackBtn" type="submit" class="btn-add" style="padding:10px;">Track Order</button>
-      </form>
-      <div id="trackResult" style="margin-top:10px;"></div>
-    </section>
-
   </main>
 
   <!-- DEDICATED PRODUCT DETAIL VIEW -->
@@ -72,7 +83,7 @@
     </div>
 
     <div class="detail-box">
-      <div class="detail-main-img-wrap" onclick="openFullscreenViewer()">
+      <div class="detail-main-img-wrap" role="button" tabindex="0" aria-label="Open photo fullscreen" onclick="openFullscreenViewer()">
         <img id="detailMainImg" src="" alt="Product Image" />
         <span class="photo-count-pill">TAP FOR FULLSCREEN</span>
       </div>
@@ -107,7 +118,7 @@
   </section>
 
   <!-- QUICK SIZE PICKER MODAL FOR "ADD TO CART" / "BUY" -->
-  <div id="quickSizeModal" class="modal-bg hidden">
+  <div id="quickSizeModal" class="modal-bg hidden" role="dialog" aria-modal="true" aria-labelledby="quickSizeTitle">
     <div class="modal-box">
       <div class="modal-top">
         <h3 id="quickSizeTitle" class="modal-title">Select Size</h3>
@@ -125,7 +136,7 @@
   </div>
 
   <!-- FULLSCREEN IMAGE VIEWER -->
-  <div id="fullscreenViewer" class="fullscreen-viewer hidden">
+  <div id="fullscreenViewer" class="fullscreen-viewer hidden" role="dialog" aria-modal="true" aria-label="Product photos">
     <div class="fullscreen-top">
       <span id="fsCounter" class="sec-sub" style="font-weight:700;">1 / 1</span>
       <button type="button" class="close-btn" onclick="closeFullscreenViewer()">Close Fullscreen</button>
@@ -153,9 +164,10 @@
       <div id="cartList"></div>
 
       <form onsubmit="submitOrder(event)" class="form-group">
-        <input id="cName" type="text" placeholder="Full Name" required />
-        <input id="cPhone" type="tel" placeholder="Mobile Number (01XXXXXXXXX)" pattern="01[3-9][0-9]{8}" required />
-        <input id="cAddress" type="text" placeholder="Full Delivery Address" required />
+        <input id="cName" type="text" placeholder="Full Name" autocomplete="name" minlength="2" maxlength="100" required />
+        <input id="cPhone" type="tel" placeholder="Mobile Number (01XXXXXXXXX)" pattern="01[3-9][0-9]{8}" autocomplete="tel-national" inputmode="numeric" maxlength="11" required />
+        <input id="cEmail" type="email" placeholder="Email Address (Optional)" autocomplete="email" inputmode="email" maxlength="120" />
+        <input id="cAddress" type="text" placeholder="Full Delivery Address" autocomplete="street-address" minlength="5" maxlength="300" required />
 
         <select id="deliveryZone" onchange="handleDeliveryOrPaymentChange()" required>
           <option value="" selected disabled>Select delivery area</option>
@@ -172,7 +184,9 @@
 
         <div id="trxSection" class="trx-box hidden">
           <p id="paymentNumberHint" style="margin-bottom:6px;">Send Money to: <b>01700-000000</b> (bKash/Nagad)</p>
-          <input id="trxInput" type="text" placeholder="Enter Transaction ID (TrxID)" />
+          <p id="paymentAmountHint" style="margin-bottom:8px;"></p>
+          <button type="button" class="cs-copy-btn" style="margin-bottom:8px;" onclick="copyPaymentNumber()">Copy number</button>
+          <input id="trxInput" type="text" placeholder="Enter Transaction ID (TrxID)" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" pattern="[A-Za-z0-9]{6,20}" title="6 to 20 letters or numbers, exactly as in your bKash/Nagad SMS" />
         </div>
 
         <div class="cost-breakdown-box">
@@ -197,6 +211,17 @@
         <button id="confirmOrderBtn" type="submit" class="btn-add" style="padding:12px; font-size:12px;">Confirm Buy</button>
       </form>
     </div>
+
+    <!-- TRACK ORDER (INSIDE BUY SECTION, ABOVE FOOTER) -->
+    <section id="trackSection" class="order-card" style="margin-top:4px;">
+      <h3 style="font-size:14px; font-weight:800; color:#ff6a3d; margin-bottom:6px;">TRACK YOUR ORDER</h3>
+      <form onsubmit="trackOrder(event)" class="form-group">
+        <input id="trackOrderNo" type="text" placeholder="Order Number (e.g. DN-260101-A1B2C3)" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="40" required />
+        <input id="trackPhone" type="tel" placeholder="Mobile Number (01XXXXXXXXX)" pattern="01[3-9][0-9]{8}" autocomplete="tel-national" inputmode="numeric" maxlength="11" required />
+        <button id="trackBtn" type="submit" class="btn-add" style="padding:10px;">Track Order</button>
+      </form>
+      <div id="trackResult" style="margin-top:10px;"></div>
+    </section>
   </section>
 
   <!-- ORDER CONFIRMATION RECEIPT VIEW -->
@@ -259,7 +284,7 @@
     <div class="order-card">
       <h3 style="font-size:14px; font-weight:800; color:#ff6a3d; margin-bottom:6px;">ADD NEW T-SHIRT</h3>
       <form onsubmit="addProduct(event)" class="form-group">
-        <input id="pName" type="text" placeholder="T-Shirt Name" required />
+        <input id="pName" type="text" placeholder="T-Shirt Name" maxlength="100" required />
         <input id="pPrice" type="number" min="1" placeholder="Price in Tk" required />
 
         <div class="size-stock-builder">
@@ -296,7 +321,7 @@
         </div>
 
         <textarea id="pUrls" rows="2" placeholder="Image URLs (comma separated, if gallery is blocked)"></textarea>
-        <textarea id="pDesc" rows="2" placeholder="Product details"></textarea>
+        <textarea id="pDesc" rows="2" maxlength="1000" placeholder="Product details"></textarea>
 
         <label class="checkbox-row">
           <input id="pFeatured" type="checkbox" checked />
@@ -324,32 +349,75 @@
         <option value="Delivered">Delivered</option>
         <option value="Cancelled">Cancelled</option>
       </select>
+      <button type="button" class="btn-back" style="width:100%; margin-bottom:10px;" onclick="releaseStaleOrders()">Cancel unpaid bKash/Nagad orders older than 24h</button>
       <div id="ordersContainer">
         <p class="sec-sub">No orders yet.</p>
       </div>
+      <button id="loadMoreOrdersBtn" type="button" class="btn-back hidden" style="width:100%; margin-top:8px;" onclick="loadMoreOrders()">Load more orders</button>
     </div>
   </section>
 
   <!-- LOGIN MODAL -->
-  <div id="loginModal" class="modal-bg hidden">
+  <div id="loginModal" class="modal-bg hidden" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
     <div class="modal-box">
       <div class="modal-top">
-        <h3 class="modal-title">Login</h3>
+        <h3 id="loginTitle" class="modal-title">Login</h3>
         <button type="button" class="close-btn" onclick="closeLoginModal()">Close</button>
       </div>
       <p class="sec-sub">Sign in with your Supabase account.</p>
       <form onsubmit="loginUser(event)" class="form-group">
-        <input id="loginEmail" type="email" placeholder="Email" required />
-        <input id="loginPass" type="password" placeholder="Password" required />
+        <input id="loginEmail" type="email" placeholder="Email" autocomplete="username" required />
+        <input id="loginPass" type="password" placeholder="Password" autocomplete="current-password" required />
         <button type="submit" class="btn-add" style="padding:10px;">Sign In</button>
       </form>
     </div>
   </div>
 
+  <!-- FOOTER -->
   <footer class="footer">
-    <b>DRIPNOVA</b> &bull; Mobile Store &bull; COD &bull; bKash &bull; Nagad
+    <div class="footer-brand">
+      <b>DRIPNOVA</b> &bull; Mobile Store &bull; COD &bull; bKash &bull; Nagad
+    </div>
+
+    <div class="footer-links">
+      <a id="footerInstagramLink" href="https://www.instagram.com/dripnova.store/" target="_blank" rel="noopener noreferrer" class="footer-pill">
+        Instagram
+      </a>
+      <a id="footerFacebookLink" href="https://www.facebook.com/" target="_blank" rel="noopener noreferrer" class="footer-pill">
+        Facebook
+      </a>
+      <a id="footerTiktokLink" href="https://www.tiktok.com/" target="_blank" rel="noopener noreferrer" class="footer-pill">
+        TikTok
+      </a>
+      <button type="button" id="customerServiceBtn" class="footer-pill footer-cs-btn" aria-expanded="false" aria-controls="customerServiceBox" onclick="toggleCustomerServiceBox()">
+        Customer Service
+      </button>
+      <button type="button" id="policyBtn" class="footer-pill footer-cs-btn" aria-expanded="false" aria-controls="policyBox" onclick="togglePolicyBox()">
+        Store Policies
+      </button>
+    </div>
+
+    <!-- EDIT THIS TEXT so it matches your real delivery, return and privacy rules. -->
+    <div id="policyBox" class="cs-card hidden">
+      <div class="cs-title">Delivery &amp; payment</div>
+      <div class="cs-sub">The delivery fee depends on your area (Inside or Outside Dhaka) and is shown at checkout before you confirm. Pay by Cash on Delivery, bKash or Nagad. For bKash/Nagad, send the exact total shown and enter your TrxID so we can verify it.</div>
+      <div class="cs-title" style="margin-top:10px;">Wrong or damaged items</div>
+      <div class="cs-sub">If you receive a wrong or damaged item, message us on Instagram with your order number and a photo and we will sort it out.</div>
+      <div class="cs-title" style="margin-top:10px;">Privacy</div>
+      <div class="cs-sub">We use your name, phone, email and address only to process and deliver your order. We do not sell your data.</div>
+    </div>
+
+    <div id="customerServiceBox" class="cs-card hidden">
+      <div class="cs-title">Contact on Instagram</div>
+      <div class="cs-sub">Need help with your order or sizing? Message us directly on Instagram:</div>
+      <div class="cs-actions">
+        <a id="csInstagramHandleLink" href="https://www.instagram.com/dripnova.store/" target="_blank" rel="noopener noreferrer" class="cs-handle-link">
+          @dripnova.store
+        </a>
+        <button type="button" class="cs-copy-btn" onclick="copyInstagramHandle()">Copy</button>
+      </div>
+    </div>
   </footer>
 
-  <script src="app.js"></script>
 </body>
 </html>
