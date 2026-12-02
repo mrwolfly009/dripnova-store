@@ -4,9 +4,24 @@ const SUPABASE_ANON_KEY = "sb_publishable_v6-QDTcIqThSWMhGS_6OGQ_paqLBOCr";
 const STORAGE_BUCKET = "product-images";
 const PAYMENT_NUMBER = "01700-000000"; // Replace with your actual bKash / Nagad number
 const QR_CODE_URL = "https://mrwolfly009.github.io/dripnova-store/"; // Change QR code target link here
+const SOCIAL_LINKS = {
+  instagramHandle: "@dripnova.store", // Replace with your Instagram handle
+  instagramUrl: "https://www.instagram.com/dripnova.store/", // Replace with your Instagram profile URL
+  facebookUrl: "https://www.facebook.com/", // Replace with your Facebook page URL
+  tiktokUrl: "https://www.tiktok.com/" // Replace with your TikTok profile URL
+};
 const CART_STORAGE_KEY = "dripnova_bag_v1";
-const FEES_STORAGE_KEY = "dripnova_fees_v1";
-const LAST_RECEIPT_KEY = "dripnova_last_receipt_v1";
+const LAST_RECEIPT_KEY = "dripnova_last_receipt_v2";          // v2 keeps only a masked copy for 7 days
+const OLD_LAST_RECEIPT_KEY = "dripnova_last_receipt_v1";      // v1 stored full name/phone/address -> deleted on start
+const OLD_FEES_STORAGE_KEY = "dripnova_fees_v1";              // fees are no longer cached on the phone
+const ORDER_KEY_STORAGE = "dripnova_order_key";
+const TRACKED_ORDERS_KEY = "dripnova_tracked_orders";
+const RECEIPT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_QTY_PER_LINE = 10;                                  // must match place_order in the database
+
+// Analytics (optional). Leave empty to disable. Examples: ga4Id: "G-XXXXXXXXXX", metaPixelId: "1234567890"
+// If you use Google Tag Manager instead, leave both empty: events are pushed to window.dataLayer anyway.
+const ANALYTICS = { ga4Id: "", metaPixelId: "", currency: "BDT" };
 
 const DEFAULT_SIZES = ["S", "M", "L", "XL"];
 const DEFAULT_FEES = {
@@ -54,6 +69,11 @@ let isPreparingFiles = false;
 let currentSlide = 0;
 let sliderTimer = null;
 let latestReceiptData = null;
+let feesReady = false;            // true only after delivery fees were loaded from the database
+let isSubmittingOrder = false;
+let lastProductsFetch = 0;
+let ordersHasMore = false;
+const ORDERS_PAGE_SIZE = 50;
 
 // --- Security: HTML Escape Helper ---
 function escapeHtml(value) {
@@ -68,8 +88,8 @@ function escapeHtml(value) {
 function isSafeUrl(url) {
   if (!url || typeof url !== "string") return false;
   try {
-    const parsed = new URL(url, window.location.origin);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
+    const parsed = new URL(url);
+    return parsed.protocol === "https:";
   } catch {
     return false;
   }
@@ -99,6 +119,79 @@ function requireDatabase() {
     return false;
   }
   return true;
+}
+
+// --- Footer Social & Customer Service ---
+function applyFooterSocialLinks() {
+  const igNav = document.getElementById("footerInstagramLink");
+  const fbNav = document.getElementById("footerFacebookLink");
+  const ttNav = document.getElementById("footerTiktokLink");
+  const igHandleLink = document.getElementById("csInstagramHandleLink");
+
+  if (igNav && isSafeUrl(SOCIAL_LINKS.instagramUrl)) {
+    igNav.href = SOCIAL_LINKS.instagramUrl;
+  }
+  if (fbNav && isSafeUrl(SOCIAL_LINKS.facebookUrl)) {
+    fbNav.href = SOCIAL_LINKS.facebookUrl;
+  }
+  if (ttNav && isSafeUrl(SOCIAL_LINKS.tiktokUrl)) {
+    ttNav.href = SOCIAL_LINKS.tiktokUrl;
+  }
+  if (igHandleLink) {
+    if (isSafeUrl(SOCIAL_LINKS.instagramUrl)) {
+      igHandleLink.href = SOCIAL_LINKS.instagramUrl;
+    }
+    const cleanHandle = String(SOCIAL_LINKS.instagramHandle || "").trim();
+    if (cleanHandle) {
+      igHandleLink.textContent = cleanHandle.startsWith("@") ? cleanHandle : `@${cleanHandle}`;
+    }
+  }
+}
+
+function toggleFooterBox(boxId, btnId) {
+  const box = document.getElementById(boxId);
+  const btn = document.getElementById(btnId);
+  if (!box) return;
+
+  const willOpen = box.classList.contains("hidden");
+  box.classList.toggle("hidden", !willOpen);
+  if (btn) {
+    btn.classList.toggle("active", willOpen);
+    btn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+  }
+  if (willOpen) {
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
+
+function toggleCustomerServiceBox() {
+  toggleFooterBox("customerServiceBox", "customerServiceBtn");
+}
+
+function togglePolicyBox() {
+  toggleFooterBox("policyBox", "policyBtn");
+}
+
+async function copyInstagramHandle() {
+  const handleText = document.getElementById("csInstagramHandleLink")?.textContent?.trim()
+    || SOCIAL_LINKS.instagramHandle
+    || "@dripnova.store";
+
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(handleText);
+    } else {
+      const temp = document.createElement("textarea");
+      temp.value = handleText;
+      document.body.appendChild(temp);
+      temp.select();
+      document.execCommand("copy");
+      temp.remove();
+    }
+    showToast(`Copied ${handleText}`, "success");
+  } catch {
+    showToast(`Instagram: ${handleText}`, "info");
+  }
 }
 
 // --- Size Stock Helpers ---
@@ -152,30 +245,6 @@ function getFirstAvailableSize(prod) {
 }
 
 // --- Delivery & COD Fee Settings ---
-function loadLocalFees() {
-  try {
-    const raw = localStorage.getItem(FEES_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      feeSettings = {
-        insideDhaka: Math.max(0, Number(parsed.insideDhaka) || 0),
-        outsideDhaka: Math.max(0, Number(parsed.outsideDhaka) || 0),
-        codExtra: Math.max(0, Number(parsed.codExtra) || 0)
-      };
-    }
-  } catch {
-    feeSettings = { ...DEFAULT_FEES };
-  }
-}
-
-function saveLocalFees() {
-  try {
-    localStorage.setItem(FEES_STORAGE_KEY, JSON.stringify(feeSettings));
-  } catch {
-    // Ignore storage errors
-  }
-}
-
 function syncFeeInputs() {
   const inEl = document.getElementById("feeInsideDhaka");
   const outEl = document.getElementById("feeOutsideDhaka");
@@ -186,27 +255,35 @@ function syncFeeInputs() {
 }
 
 async function loadFeeSettings() {
-  loadLocalFees();
   syncFeeInputs();
 
   if (!sbClient) return;
 
   const { data, error } = await sbClient
     .from("store_settings")
-    .select("*")
+    .select("inside_dhaka_fee,outside_dhaka_fee,cod_extra_fee")
     .eq("id", 1)
     .maybeSingle();
 
-  if (!error && data) {
-    feeSettings = {
-      insideDhaka: Math.max(0, Number(data.inside_dhaka_fee ?? feeSettings.insideDhaka) || 0),
-      outsideDhaka: Math.max(0, Number(data.outside_dhaka_fee ?? feeSettings.outsideDhaka) || 0),
-      codExtra: Math.max(0, Number(data.cod_extra_fee ?? feeSettings.codExtra) || 0)
-    };
-    saveLocalFees();
-    syncFeeInputs();
+  if (error) {
+    // Could not reach the server: keep checkout locked so nobody sees a wrong price.
+    feesReady = false;
     updateCart();
+    return;
   }
+
+  if (data) {
+    feeSettings = {
+      insideDhaka: Math.max(0, Number(data.inside_dhaka_fee ?? DEFAULT_FEES.insideDhaka) || 0),
+      outsideDhaka: Math.max(0, Number(data.outside_dhaka_fee ?? DEFAULT_FEES.outsideDhaka) || 0),
+      codExtra: Math.max(0, Number(data.cod_extra_fee ?? DEFAULT_FEES.codExtra) || 0)
+    };
+  } else {
+    feeSettings = { ...DEFAULT_FEES };   // no settings row yet: the database uses the same defaults
+  }
+  feesReady = true;
+  syncFeeInputs();
+  updateCart();
 }
 
 async function saveFeeSettings(e) {
@@ -244,7 +321,7 @@ async function saveFeeSettings(e) {
     }
 
     feeSettings = nextFees;
-    saveLocalFees();
+    feesReady = true;
     updateCart();
     showToast("Delivery & COD fees saved for all customers.", "success");
   } catch (err) {
@@ -283,11 +360,14 @@ function loadCartFromStorage() {
     const raw = localStorage.getItem(CART_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
     cart = Array.isArray(parsed)
-      ? parsed.filter(i => i && i.id && i.qty > 0).map(i => ({
-          id: Number(i.id),
-          size: String(i.size || "M").toUpperCase(),
-          qty: Number(i.qty) || 1
-        }))
+      ? parsed
+          .filter(i => i && Number.isFinite(Number(i.id)) && Number(i.id) > 0 && Number(i.qty) > 0)
+          .slice(0, 30)
+          .map(i => ({
+            id: Number(i.id),
+            size: String(i.size || "M").toUpperCase().slice(0, 12),
+            qty: Math.min(MAX_QTY_PER_LINE, Math.max(1, Math.floor(Number(i.qty)) || 1))
+          }))
       : [];
   } catch {
     cart = [];
@@ -309,11 +389,325 @@ function applyPaymentNumberLabel() {
   }
 }
 
+// --- Small shared helpers ---
+const SAFE_ERROR_PATTERN = /(only \d+ left|out of stock|not available|no longer available|already been used|too many|invalid|please |cannot be|admin access|at most|1 to 10|cart is empty|not found)/i;
+
+// Shows our own clear server messages, hides raw database errors from customers.
+function friendlyError(err, fallback = "Something went wrong. Please try again.") {
+  const msg = String((err && err.message) || err || "");
+  if (/failed to fetch|networkerror|network request|load failed|timeout|offline/i.test(msg)) {
+    return "Network problem. Please check your connection and try again.";
+  }
+  if (msg.length > 0 && msg.length < 160 && SAFE_ERROR_PATTERN.test(msg)) return msg;
+  console.error("[DRIPNOVA]", err);
+  return fallback;
+}
+
+function makeUuid() {
+  try {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  } catch {
+    // fall through
+  }
+  const bytes = new Uint8Array(16);
+  try {
+    crypto.getRandomValues(bytes);
+  } catch {
+    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function copyToClipboard(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fall back below
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+async function copyPaymentNumber() {
+  const ok = await copyToClipboard(String(PAYMENT_NUMBER).replace(/[^0-9]/g, ""));
+  showToast(ok ? "Number copied." : "Could not copy. Please copy the number manually.", ok ? "success" : "error");
+}
+
+function thumbUrl(src) {
+  // New uploads have a small "-v2t.jpg" twin; older images keep using the original.
+  return typeof src === "string" && /-v2\.jpg(\?.*)?$/.test(src) ? src.replace(/-v2\.jpg/, "-v2t.jpg") : src;
+}
+
+function productSlug(name) {
+  return String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+}
+
+function purgeLegacyStorage() {
+  try {
+    localStorage.removeItem(OLD_LAST_RECEIPT_KEY);   // old copy held full name/phone/email/address
+    localStorage.removeItem(OLD_FEES_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+// --- Analytics (GA4 / Meta Pixel / dataLayer) ---
+function loadExternalScript(src) {
+  const el = document.createElement("script");
+  el.async = true;
+  el.src = src;
+  document.head.appendChild(el);
+}
+
+function initAnalytics() {
+  window.dataLayer = window.dataLayer || [];
+
+  if (/^G-[A-Z0-9]{4,}$/.test(ANALYTICS.ga4Id)) {
+    window.gtag = function () { window.dataLayer.push(arguments); };
+    window.gtag("js", new Date());
+    window.gtag("config", ANALYTICS.ga4Id);
+    loadExternalScript("https://www.googletagmanager.com/gtag/js?id=" + ANALYTICS.ga4Id);
+  }
+
+  if (/^[0-9]{5,20}$/.test(ANALYTICS.metaPixelId)) {
+    (function (f, b, e, v, n, t, s) {
+      if (f.fbq) return;
+      n = f.fbq = function () { n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments); };
+      if (!f._fbq) f._fbq = n;
+      n.push = n; n.loaded = true; n.version = "2.0"; n.queue = [];
+      t = b.createElement(e); t.async = true; t.src = v;
+      s = b.getElementsByTagName(e)[0]; s.parentNode.insertBefore(t, s);
+    })(window, document, "script", "https://connect.facebook.net/en_US/fbevents.js");
+    window.fbq("init", ANALYTICS.metaPixelId);
+    window.fbq("track", "PageView");
+  }
+}
+
+function analyticsItem(prod, size, qty = 1) {
+  return {
+    item_id: String(prod.id),
+    item_name: prod.name,
+    item_category: prod.category || "",
+    item_variant: size || "",
+    price: Number(prod.price) || 0,
+    quantity: qty
+  };
+}
+
+function track(name, params = {}) {
+  try {
+    const payload = { currency: ANALYTICS.currency, ...params };
+    window.dataLayer = window.dataLayer || [];
+    window.dataLayer.push({ event: name, ecommerce: payload });
+    if (typeof window.gtag === "function") window.gtag("event", name, payload);
+
+    if (typeof window.fbq === "function") {
+      const items = payload.items || [];
+      const base = {
+        content_ids: items.map(i => i.item_id),
+        content_type: "product",
+        currency: ANALYTICS.currency,
+        value: payload.value
+      };
+      const count = items.reduce((n, i) => n + (Number(i.quantity) || 0), 0);
+      if (name === "view_item") window.fbq("track", "ViewContent", { ...base, content_name: items[0] && items[0].item_name });
+      else if (name === "add_to_cart") window.fbq("track", "AddToCart", base);
+      else if (name === "begin_checkout") window.fbq("track", "InitiateCheckout", { ...base, num_items: count });
+      else if (name === "purchase") window.fbq("track", "Purchase", { ...base, num_items: count }, { eventID: payload.transaction_id });
+    }
+  } catch {
+    // analytics must never break shopping
+  }
+}
+
+function trackPurchaseOnce(orderNumber, params) {
+  try {
+    const seen = JSON.parse(localStorage.getItem(TRACKED_ORDERS_KEY) || "[]");
+    if (seen.includes(orderNumber)) return;
+    track("purchase", { transaction_id: orderNumber, ...params });
+    seen.push(orderNumber);
+    localStorage.setItem(TRACKED_ORDERS_KEY, JSON.stringify(seen.slice(-20)));
+  } catch {
+    track("purchase", { transaction_id: orderNumber, ...params });
+  }
+}
+
+let lastListTracked = "";
+function trackListView(list) {
+  const key = selectedCategory + ":" + list.map(p => p.id).join(",");
+  if (!list.length || key === lastListTracked) return;
+  lastListTracked = key;
+  track("view_item_list", {
+    item_list_name: selectedCategory,
+    items: list.slice(0, 20).map(p => analyticsItem(p, ""))
+  });
+}
+
+// --- SEO: title, description, canonical, JSON-LD for the open product ---
+const DEFAULT_TITLE = document.title;
+const DEFAULT_DESC = (document.querySelector('meta[name="description"]') || {}).content || "";
+
+function setMetaDescription(text) {
+  const m = document.querySelector('meta[name="description"]');
+  if (m) m.setAttribute("content", text);
+}
+
+function setCanonical(url) {
+  let l = document.querySelector('link[rel="canonical"]');
+  if (!url) {
+    if (l) l.remove();
+    return;
+  }
+  if (!l) {
+    l = document.createElement("link");
+    l.rel = "canonical";
+    document.head.appendChild(l);
+  }
+  l.href = url;
+}
+
+function productUrl(p) {
+  return window.location.origin + window.location.pathname + "?p=" + p.id + "-" + productSlug(p.name);
+}
+
+function setProductSeo(p) {
+  const url = productUrl(p);
+  const home = window.location.origin + window.location.pathname;
+  const imgs = (Array.isArray(p.images) ? p.images : []).filter(isSafeUrl);
+  const totalStock = Array.isArray(p.size_stock) ? getTotalStockFromSizes(p.size_stock) : Number(p.stock) || 0;
+  const desc = (p.description ? p.description + " " : "") + "Tk " + p.price + ". Cash on delivery, bKash and Nagad.";
+
+  document.title = p.name + " | DRIPNOVA";
+  setMetaDescription(desc.slice(0, 155));
+  setCanonical(url);
+
+  const product = {
+    "@type": "Product",
+    name: p.name,
+    description: (p.description || p.name).slice(0, 500),
+    sku: String(p.id),
+    brand: { "@type": "Brand", name: "DRIPNOVA" },
+    offers: {
+      "@type": "Offer",
+      url,
+      priceCurrency: ANALYTICS.currency,
+      price: Number(p.price) || 0,
+      itemCondition: "https://schema.org/NewCondition",
+      availability: totalStock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock"
+    }
+  };
+  if (imgs.length) product.image = imgs;
+  if (p.category) product.category = p.category;
+
+  const crumbs = [{ "@type": "ListItem", position: 1, name: "Home", item: home }];
+  if (p.category) crumbs.push({ "@type": "ListItem", position: crumbs.length + 1, name: p.category });
+  crumbs.push({ "@type": "ListItem", position: crumbs.length + 1, name: p.name, item: url });
+
+  let el = document.getElementById("ld-product");
+  if (!el) {
+    el = document.createElement("script");
+    el.id = "ld-product";
+    el.type = "application/ld+json";
+    document.head.appendChild(el);
+  }
+  el.textContent = JSON.stringify({
+    "@context": "https://schema.org",
+    "@graph": [product, { "@type": "BreadcrumbList", itemListElement: crumbs }]
+  }).replace(/</g, "\\u003c");
+}
+
+function resetSeo() {
+  document.title = DEFAULT_TITLE;
+  setMetaDescription(DEFAULT_DESC);
+  setCanonical("");
+  const el = document.getElementById("ld-product");
+  if (el) el.remove();
+}
+
+// --- Accessibility: keyboard for role="button", Escape closes dialogs, Tab stays inside dialogs ---
+let lastFocusEl = null;
+
+function focusFirstIn(containerId) {
+  const root = document.getElementById(containerId);
+  if (!root) return;
+  lastFocusEl = document.activeElement;
+  const target = root.querySelector("input, select, textarea, button, [tabindex]:not([tabindex='-1'])");
+  if (target) setTimeout(() => target.focus(), 30);
+}
+
+function restoreFocus() {
+  if (lastFocusEl && typeof lastFocusEl.focus === "function") {
+    try { lastFocusEl.focus(); } catch { /* ignore */ }
+  }
+  lastFocusEl = null;
+}
+
+function openDialogId() {
+  const ids = ["fullscreenViewer", "quickSizeModal", "loginModal"];
+  return ids.find(id => {
+    const el = document.getElementById(id);
+    return el && !el.classList.contains("hidden");
+  }) || "";
+}
+
+function setupA11y() {
+  document.addEventListener("keydown", (e) => {
+    const openId = openDialogId();
+
+    if (e.key === "Escape" && openId) {
+      if (openId === "fullscreenViewer") closeFullscreenViewer();
+      else if (openId === "quickSizeModal") closeQuickSizeModal();
+      else if (openId === "loginModal") closeLoginModal();
+      return;
+    }
+
+    if (e.key === "Tab" && openId) {
+      const root = document.getElementById(openId);
+      const focusables = Array.from(root.querySelectorAll("a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex='-1'])"))
+        .filter(el => el.offsetParent !== null);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+      return;
+    }
+
+    if ((e.key === "Enter" || e.key === " ") && e.target && e.target.getAttribute && e.target.getAttribute("role") === "button") {
+      e.preventDefault();
+      e.target.click();
+    }
+  });
+}
+
 // --- Initialization ---
 async function initApp() {
+  purgeLegacyStorage();
+  initAnalytics();
+  setupA11y();
   applyPaymentNumberLabel();
+  applyFooterSocialLinks();
   renderDraftSizeBuilder();
-  loadFeeSettings();
   handleDeliveryOrPaymentChange();
   loadCartFromStorage();
   renderFilterChips();
@@ -328,11 +722,31 @@ async function initApp() {
     return;
   }
 
-  await checkAuthSession();
-  await loadCategories();
-  await loadProducts();
+  // Load everything at the same time (was one-after-another before)
+  await Promise.all([
+    loadFeeSettings(),
+    loadCategories(),
+    loadProducts(),
+    checkAuthSession()
+  ]);
+
   if (userRole === "admin") {
     await loadOrders();
+  }
+
+  openProductFromUrl();
+}
+
+// Opens a product when the page is opened with ?p=<id>-<name>
+function openProductFromUrl() {
+  try {
+    const raw = new URLSearchParams(window.location.search).get("p");
+    const id = parseInt(raw, 10);
+    if (!id || !products.some(p => Number(p.id) === id)) return;
+    openProductDetail(id, { skipHistory: true });
+    history.replaceState({ dn: 1, p: id }, "", window.location.href);
+  } catch {
+    // ignore bad links
   }
 }
 
@@ -350,9 +764,7 @@ function showErrorBanner(msg) {
 
 async function retryLoadAll() {
   showToast("Retrying connection...", "info");
-  await loadCategories();
-  await loadProducts();
-  await loadFeeSettings();
+  await Promise.all([loadCategories(), loadProducts(), loadFeeSettings()]);
   if (userRole === "admin") {
     await loadOrders();
   }
@@ -364,7 +776,8 @@ async function checkAuthSession() {
   const sessionUser = data?.session?.user || null;
   await applyUserProfile(sessionUser);
 
-  sbClient.auth.onAuthStateChange(async (_event, session) => {
+  sbClient.auth.onAuthStateChange(async (event, session) => {
+    if (event === "INITIAL_SESSION") return;   // already handled above
     await applyUserProfile(session?.user || null);
   });
 }
@@ -383,6 +796,15 @@ async function applyUserProfile(authUser) {
     if (profile && profile.role === "admin") {
       userRole = "admin";
     }
+  }
+
+  // No admin role (logged out / session expired): wipe customer data from memory and leave the admin screen
+  if (userRole !== "admin") {
+    orders = [];
+    const oc = document.getElementById("ordersContainer");
+    if (oc) oc.innerHTML = '<p class="sec-sub">No orders yet.</p>';
+    const av = document.getElementById("adminView");
+    if (av && !av.classList.contains("hidden")) goHomeView();
   }
 
   const loginBtn = document.getElementById("loginBtn");
@@ -409,7 +831,7 @@ async function loadCategories() {
     .order("name", { ascending: true });
 
   if (error) {
-    showToast("Category load failed: " + error.message, "error");
+    showToast(friendlyError(error, "Could not load categories."), "error");
     return;
   }
 
@@ -422,14 +844,16 @@ async function loadCategories() {
 async function loadProducts() {
   const { data, error } = await sbClient
     .from("products")
-    .select("*")
-    .order("created_at", { ascending: false });
+    .select("id,name,price,stock,size_stock,category,description,featured,images,created_at")
+    .order("created_at", { ascending: false })
+    .limit(300);
 
   if (error) {
-    showErrorBanner(error.message);
-    showToast("Failed to load products: " + error.message, "error");
+    showErrorBanner(friendlyError(error, "Please check your connection."));
+    showToast(friendlyError(error, "Failed to load products."), "error");
     return;
   }
+  lastProductsFetch = Date.now();
 
   products = (data || []).map(item => {
     const normalizedSizes = normalizeSizeStock(item.size_stock, item.stock);
@@ -455,20 +879,30 @@ async function loadProducts() {
   updateCart();
 }
 
-async function loadOrders() {
+async function loadOrders(append = false) {
   if (userRole !== "admin") return;
+  const from = append ? orders.length : 0;
   const { data, error } = await sbClient
     .from("orders")
     .select("*")
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .range(from, from + ORDERS_PAGE_SIZE - 1);
 
   if (error) {
     showToast("Could not load orders: " + error.message, "error");
     return;
   }
 
-  orders = data || [];
+  const rows = data || [];
+  orders = append ? orders.concat(rows) : rows;
+  ordersHasMore = rows.length === ORDERS_PAGE_SIZE;
+  const moreBtn = document.getElementById("loadMoreOrdersBtn");
+  if (moreBtn) moreBtn.classList.toggle("hidden", !ordersHasMore);
   renderOrders();
+}
+
+function loadMoreOrders() {
+  return loadOrders(true);
 }
 
 // --- Hero Slider ---
@@ -490,9 +924,9 @@ function renderHeroSlider() {
 
   if (currentSlide >= featuredList.length) currentSlide = 0;
 
-  track.innerHTML = featuredList.map(p => `
+  track.innerHTML = featuredList.map((p, idx) => `
     <div class="slide">
-      <img src="${escapeHtml(p.images[0])}" alt="${escapeHtml(p.name)}" onclick="openProductDetail(${p.id})" />
+      <img src="${escapeHtml(p.images[0])}" alt="${escapeHtml(p.name)}" role="button" tabindex="0" aria-label="View ${escapeHtml(p.name)}" decoding="async" ${idx === 0 ? 'fetchpriority="high"' : 'loading="lazy"'} onclick="openProductDetail(${p.id})" />
       <div class="slide-overlay">
         <span class="tag">${escapeHtml(p.category)}</span>
         <h2>${escapeHtml(p.name)}</h2>
@@ -508,7 +942,7 @@ function renderHeroSlider() {
   `).join("");
 
   dots.innerHTML = featuredList.map((_, idx) => `
-    <span class="dot ${idx === currentSlide ? "active" : ""}" onclick="goToSlide(${idx})"></span>
+    <span class="dot ${idx === currentSlide ? "active" : ""}" role="button" tabindex="0" aria-label="Go to slide ${idx + 1}" onclick="goToSlide(${idx})"></span>
   `).join("");
 
   updateSliderPosition();
@@ -547,11 +981,15 @@ function goToSlide(index) {
   startAutoSlide();
 }
 
+const prefersReducedMotion = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+
 function startAutoSlide() {
   clearInterval(sliderTimer);
   const total = getFeaturedProducts().length;
-  if (total > 1) {
+  // No auto-play when the device asks for reduced motion
+  if (total > 1 && !prefersReducedMotion) {
     sliderTimer = setInterval(() => {
+      if (document.hidden) return;   // do not spin in a background tab
       currentSlide = (currentSlide + 1) % total;
       updateSliderPosition();
     }, 3500);
@@ -613,21 +1051,24 @@ function renderProducts() {
     return;
   }
 
+  trackListView(filtered);
+
   grid.innerHTML = filtered.map(p => {
     const firstImg = p.images && p.images.length > 0 ? p.images[0] : "";
+    const thumb = firstImg ? thumbUrl(firstImg) : "";
     const soldOut = p.stock <= 0;
 
     return `
       <div class="card ${soldOut ? "card-soldout" : ""}">
-        <div class="card-img-wrap" onclick="openProductDetail(${p.id})">
-          ${firstImg ? `<img src="${escapeHtml(firstImg)}" alt="${escapeHtml(p.name)}" loading="lazy" />` : ""}
+        <div class="card-img-wrap" role="button" tabindex="0" aria-label="View ${escapeHtml(p.name)}" onclick="openProductDetail(${p.id})">
+          ${firstImg ? `<img src="${escapeHtml(thumb)}" ${thumb !== firstImg ? `data-full="${escapeHtml(firstImg)}" onerror="this.onerror=null;this.src=this.dataset.full"` : ""} alt="${escapeHtml(p.name)}" loading="lazy" decoding="async" />` : ""}
           <span class="cat-pill">${escapeHtml(p.category)}</span>
           ${soldOut
             ? `<span class="soldout-pill">OUT OF STOCK</span>`
             : `<span class="photo-count-pill">${p.images.length} Photo${p.images.length === 1 ? "" : "s"}</span>`}
         </div>
         <div class="card-body">
-          <div class="card-title" onclick="openProductDetail(${p.id})">${escapeHtml(p.name)}</div>
+          <div class="card-title" role="button" tabindex="0" onclick="openProductDetail(${p.id})">${escapeHtml(p.name)}</div>
           <div class="card-bottom">
             <span class="price">Tk ${p.price}</span>
             ${soldOut
@@ -713,11 +1154,14 @@ function openQuickSizeModal(productId, goToCheckoutAfter = false) {
   };
 
   document.getElementById("quickSizeModal").classList.remove("hidden");
+  focusFirstIn("quickSizeModal");
 }
 
 function closeQuickSizeModal() {
+  const wasOpen = !document.getElementById("quickSizeModal").classList.contains("hidden");
   document.getElementById("quickSizeModal").classList.add("hidden");
   quickSizeProductId = null;
+  if (wasOpen) restoreFocus();
 }
 
 function pickQuickSize(btnEl, size) {
@@ -727,7 +1171,7 @@ function pickQuickSize(btnEl, size) {
 }
 
 // --- Product Detail & Fullscreen View ---
-function openProductDetail(id) {
+function openProductDetail(id, opts = {}) {
   const prod = products.find(p => Number(p.id) === Number(id));
   if (!prod) return;
 
@@ -739,7 +1183,9 @@ function openProductDetail(id) {
   selectedSize = firstAvail || (prod.size_stock?.[0]?.size || "M");
 
   hideAllMainViews();
-  pushView();
+  if (!opts.skipHistory) pushView(prod.id, prod.name);
+  setProductSeo(prod);
+  track("view_item", { value: prod.price, items: [analyticsItem(prod, selectedSize)] });
   document.getElementById("productDetailView").classList.remove("hidden");
 
   document.getElementById("detailCatTag").textContent = prod.category;
@@ -772,14 +1218,20 @@ function openProductDetail(id) {
 
   cartBtn.onclick = () => {
     const targetProd = activeDetailProduct || prod;
-    const chosen = selectedSize || getFirstAvailableSize(targetProd) || "M";
-    addToCart(targetProd.id, chosen, 1);
+    if (!selectedSize) {
+      showToast("Please select a size.", "error");
+      return;
+    }
+    addToCart(targetProd.id, selectedSize, 1);
   };
 
   buyBtn.onclick = () => {
     const targetProd = activeDetailProduct || prod;
-    const chosen = selectedSize || getFirstAvailableSize(targetProd) || "M";
-    if (addToCart(targetProd.id, chosen, 1)) {
+    if (!selectedSize) {
+      showToast("Please select a size.", "error");
+      return;
+    }
+    if (addToCart(targetProd.id, selectedSize, 1)) {
       openOrderPage();
     }
   };
@@ -797,15 +1249,22 @@ function renderDetailGallery() {
   mainImg.src = imgs[activeDetailImageIndex] || imgs[0] || "";
   mainImg.alt = activeDetailProduct.name;
 
-  thumbRow.innerHTML = imgs.map((src, idx) => `
+  thumbRow.innerHTML = imgs.map((src, idx) => {
+    const small = thumbUrl(src);
+    return `
     <img
-      src="${escapeHtml(src)}"
+      src="${escapeHtml(small)}"
+      ${small !== src ? `data-full="${escapeHtml(src)}" onerror="this.onerror=null;this.src=this.dataset.full"` : ""}
       alt="Photo ${idx + 1}"
       loading="lazy"
+      decoding="async"
+      role="button"
+      tabindex="0"
       class="thumb-img ${idx === activeDetailImageIndex ? "active" : ""}"
       onclick="selectDetailImage(${idx})"
     />
-  `).join("");
+  `;
+  }).join("");
 }
 
 function selectDetailImage(index) {
@@ -823,10 +1282,13 @@ function openFullscreenViewer() {
   if (!activeDetailProduct || !activeDetailProduct.images.length) return;
   document.getElementById("fullscreenViewer").classList.remove("hidden");
   updateFullscreenImage();
+  focusFirstIn("fullscreenViewer");
 }
 
 function closeFullscreenViewer() {
+  const wasOpen = !document.getElementById("fullscreenViewer").classList.contains("hidden");
   document.getElementById("fullscreenViewer").classList.add("hidden");
+  if (wasOpen) restoreFocus();
 }
 
 function updateFullscreenImage() {
@@ -882,25 +1344,25 @@ function addToCart(productId, size, addQty = 1) {
     return false;
   }
 
-  let chosenSize = String(size || getFirstAvailableSize(prod) || "M").toUpperCase();
-  let sizeStockLimit = getStockForSize(prod, chosenSize);
-
-  if (sizeStockLimit <= 0) {
-    const fallbackSize = getFirstAvailableSize(prod);
-    if (fallbackSize) {
-      chosenSize = fallbackSize.toUpperCase();
-      sizeStockLimit = getStockForSize(prod, chosenSize);
-    } else if (Number(prod.stock) > 0) {
-      sizeStockLimit = Number(prod.stock);
-    }
+  // Never swap the size behind the customer's back: they must pick another size themselves.
+  const chosenSize = String(size || "").trim().toUpperCase();
+  if (!chosenSize) {
+    showToast("Please select a size.", "error");
+    return false;
   }
 
+  const sizeStockLimit = getStockForSize(prod, chosenSize);
   if (sizeStockLimit <= 0) {
-    showToast(`Size ${chosenSize} is out of stock.`, "error");
+    showToast(`Size ${chosenSize} just sold out. Please choose another size.`, "error");
+    renderProducts();
     return false;
   }
 
   const currentInBag = getQtyInBagForProductAndSize(prod.id, chosenSize);
+  if (currentInBag + addQty > MAX_QTY_PER_LINE) {
+    showToast(`You can buy up to ${MAX_QTY_PER_LINE} pieces of the same item.`, "error");
+    return false;
+  }
   if (currentInBag + addQty > sizeStockLimit) {
     showToast(`Only ${sizeStockLimit} left in size ${chosenSize} for ${prod.name}.`, "error");
     return false;
@@ -915,6 +1377,7 @@ function addToCart(productId, size, addQty = 1) {
 
   saveCartToStorage();
   updateCart();
+  track("add_to_cart", { value: (Number(prod.price) || 0) * addQty, items: [analyticsItem(prod, chosenSize, addQty)] });
   showToast(`${prod.name} (${chosenSize}) added to cart.`, "success");
   return true;
 }
@@ -930,6 +1393,10 @@ function changeCartQty(index, delta) {
     cart.splice(index, 1);
   } else {
     const limit = prod ? getStockForSize(prod, entry.size) : 0;
+    if (prod && nextQty > MAX_QTY_PER_LINE) {
+      showToast(`You can buy up to ${MAX_QTY_PER_LINE} pieces of the same item.`, "error");
+      return;
+    }
     if (prod && nextQty > limit) {
       showToast(`Only ${limit} left in size ${entry.size}.`, "error");
       return;
@@ -1015,18 +1482,56 @@ function updateCart() {
   const codEl = document.getElementById("cartCodFee");
   const totEl = document.getElementById("cartTotal");
 
+  const zoneChosen = Boolean(document.getElementById("deliveryZone")?.value);
+
   if (subEl) subEl.textContent = `Tk ${subtotal}`;
-  if (delEl) delEl.textContent = `Tk ${fees.deliveryFee}`;
-  if (codEl) codEl.textContent = `Tk ${fees.codFee}`;
-  if (totEl) totEl.textContent = `Tk ${fees.total}`;
+  if (delEl) delEl.textContent = !feesReady ? "..." : zoneChosen ? `Tk ${fees.deliveryFee}` : "Select area";
+  if (codEl) codEl.textContent = !feesReady ? "..." : `Tk ${fees.codFee}`;
+  if (totEl) totEl.textContent = !feesReady ? "..." : (zoneChosen || subtotal === 0) ? `Tk ${fees.total}` : `Tk ${subtotal} + delivery`;
+
+  const amtEl = document.getElementById("paymentAmountHint");
+  if (amtEl) {
+    amtEl.innerHTML = !feesReady
+      ? ""
+      : (zoneChosen && subtotal > 0)
+        ? `Send exactly <b>Tk ${fees.total}</b>, then enter the TrxID below.`
+        : "Select your delivery area to see the exact amount to send.";
+  }
+
+  // Checkout stays locked until the real delivery fees arrive from the server
+  const confirmBtn = document.getElementById("confirmOrderBtn");
+  if (confirmBtn && !isSubmittingOrder) {
+    confirmBtn.disabled = !feesReady;
+    confirmBtn.textContent = feesReady ? "Confirm Buy" : "Loading prices...";
+  }
+}
+
+let lastShippingTracked = "";
+let lastPaymentTracked = "";
+
+function cartAnalytics() {
+  let value = 0;
+  const items = [];
+  cart.forEach(entry => {
+    const prod = products.find(p => Number(p.id) === Number(entry.id));
+    if (!prod) return;
+    value += prod.price * entry.qty;
+    items.push(analyticsItem(prod, entry.size, entry.qty));
+  });
+  return { value, items };
 }
 
 function openOrderPage() {
   hideAllMainViews();
   pushView();
   document.getElementById("orderPageView").classList.remove("hidden");
+  lastShippingTracked = "";
+  lastPaymentTracked = "";
   handleDeliveryOrPaymentChange();
   updateCart();
+  if (cart.length > 0) track("begin_checkout", cartAnalytics());
+  // make sure the stock the customer sees is fresh
+  if (Date.now() - lastProductsFetch > 20000 && sbClient) loadProducts();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -1047,15 +1552,65 @@ function handleDeliveryOrPaymentChange() {
   }
 
   updateCart();
+
+  const orderView = document.getElementById("orderPageView");
+  if (orderView && !orderView.classList.contains("hidden") && cart.length > 0) {
+    const zone = document.getElementById("deliveryZone")?.value || "";
+    if (zone && zone !== lastShippingTracked) {
+      lastShippingTracked = zone;
+      track("add_shipping_info", { shipping_tier: zone, ...cartAnalytics() });
+    }
+    if (method && method !== lastPaymentTracked) {
+      lastPaymentTracked = method;
+      track("add_payment_info", { payment_type: method, ...cartAnalytics() });
+    }
+  }
 }
 
 function isValidBdPhone(phone) {
   return /^01[3-9][0-9]{8}$/.test(phone);
 }
 
+function isValidEmail(email) {
+  return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(email || "").trim());
+}
+
+// One key per checkout attempt: if the network drops and the customer taps again,
+// the database returns the SAME order instead of creating a second one.
+function getOrderKey(fingerprint) {
+  try {
+    const raw = sessionStorage.getItem(ORDER_KEY_STORAGE);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (saved && saved.fp === fingerprint && saved.key) return saved.key;
+    }
+    const key = makeUuid();
+    sessionStorage.setItem(ORDER_KEY_STORAGE, JSON.stringify({ key, fp: fingerprint }));
+    return key;
+  } catch {
+    return makeUuid();
+  }
+}
+
+async function callPlaceOrder(args) {
+  let res = await sbClient.rpc("place_order", args);
+  if (res.error && (res.error.code === "PGRST202" || /could not find the function/i.test(res.error.message || ""))) {
+    // Database not upgraded yet (supabase_hardening.sql not run): use the older call without the key.
+    const { p_idempotency_key, ...legacyArgs } = args;
+    res = await sbClient.rpc("place_order", legacyArgs);
+  }
+  return res;
+}
+
 async function submitOrder(e) {
   e.preventDefault();
+  if (isSubmittingOrder) return;
   if (!requireDatabase()) return;
+
+  if (!feesReady) {
+    showToast("Prices are still loading. Please wait a moment and try again.", "error");
+    return;
+  }
 
   pruneCart();
   if (cart.length === 0) {
@@ -1065,10 +1620,13 @@ async function submitOrder(e) {
 
   const name = document.getElementById("cName").value.trim();
   const phone = document.getElementById("cPhone").value.trim();
+  const email = document.getElementById("cEmail").value.trim().toLowerCase();
   const address = document.getElementById("cAddress").value.trim();
   const zone = document.getElementById("deliveryZone").value;
   const method = document.getElementById("payMethod").value;
-  const trx = method === "COD" ? "COD" : document.getElementById("trxInput").value.trim();
+  const trx = method === "COD"
+    ? "COD"
+    : document.getElementById("trxInput").value.replace(/\s+/g, "").toUpperCase();
 
   if (!method || !["COD", "bKash", "Nagad"].includes(method)) {
     showToast("Please select a payment method first.", "error");
@@ -1080,8 +1638,28 @@ async function submitOrder(e) {
     return;
   }
 
+  if (name.length < 2) {
+    showToast("Please enter your full name.", "error");
+    return;
+  }
+
   if (!isValidBdPhone(phone)) {
     showToast("Enter a valid 11-digit BD number (01XXXXXXXXX).", "error");
+    return;
+  }
+
+  if (address.length < 5) {
+    showToast("Please enter your full delivery address.", "error");
+    return;
+  }
+
+  if (email && !isValidEmail(email)) {
+    showToast("Enter a valid email address.", "error");
+    return;
+  }
+
+  if (method !== "COD" && !/^[A-Z0-9]{6,20}$/.test(trx)) {
+    showToast("Enter the TrxID exactly as in your bKash/Nagad SMS (6-20 letters or numbers).", "error");
     return;
   }
 
@@ -1103,6 +1681,7 @@ async function submitOrder(e) {
     };
   });
 
+  const purchaseAnalytics = cartAnalytics();
   const subtotalSnapshot = cart.reduce((sum, item) => {
     const foundProd = products.find(p => Number(p.id) === Number(item.id));
     return sum + (foundProd ? foundProd.price * item.qty : 0);
@@ -1110,20 +1689,24 @@ async function submitOrder(e) {
 
   const feesSnapshot = getCalculatedFees(subtotalSnapshot);
   const zoneLabel = zone === "outside_dhaka" ? "Outside Dhaka" : "Inside Dhaka";
+  const orderKey = getOrderKey(JSON.stringify({ itemsPayload, phone, method, trx, zone }));
 
   const submitBtn = document.getElementById("confirmOrderBtn");
+  isSubmittingOrder = true;
   submitBtn.disabled = true;
   submitBtn.textContent = "Confirming Buy...";
 
   try {
-    const { data, error } = await sbClient.rpc("place_order", {
+    const { data, error } = await callPlaceOrder({
       p_customer_name: name,
       p_phone: phone,
       p_address: address,
       p_payment_method: method,
       p_trx_id: trx,
       p_items: itemsPayload,
-      p_delivery_zone: zone
+      p_delivery_zone: zone,
+      p_customer_email: email || null,
+      p_idempotency_key: orderKey
     });
 
     if (error) {
@@ -1131,10 +1714,33 @@ async function submitOrder(e) {
     }
 
     const created = Array.isArray(data) ? data[0] : data;
+
+    // Prefer what the SERVER priced. Only fall back to the on-screen numbers if the server did not send them.
+    const serverLines = Array.isArray(created?.out_items) && created.out_items.length
+      ? created.out_items.map(l => ({
+          name: String(l.name || ""),
+          size: String(l.size || ""),
+          qty: Number(l.qty) || 0,
+          unitPrice: Number(l.unit_price) || 0,
+          lineTotal: Number(l.line_total) || 0
+        }))
+      : null;
+    const receiptItems = serverLines || orderedItemsSnapshot;
+
     const rpcTotal = Number(created?.out_total);
-    const finalTotal = Number.isFinite(rpcTotal) && rpcTotal > 0 ? rpcTotal : feesSnapshot.total;
+    const totalFromServer = Number.isFinite(rpcTotal) && rpcTotal > 0;
+    const finalTotal = totalFromServer ? rpcTotal : feesSnapshot.total;
     const finalDelivery = created?.out_delivery_fee != null ? Number(created.out_delivery_fee) : feesSnapshot.deliveryFee;
     const finalCod = created?.out_cod_fee != null ? Number(created.out_cod_fee) : feesSnapshot.codFee;
+    const orderNumber = created?.out_order_number || `#${created?.out_order_id || ""}`;
+
+    try { sessionStorage.removeItem(ORDER_KEY_STORAGE); } catch { /* ignore */ }
+
+    trackPurchaseOnce(orderNumber, {
+      value: finalTotal,
+      shipping: finalDelivery,
+      items: purchaseAnalytics.items
+    });
 
     cart = [];
     saveCartToStorage();
@@ -1144,26 +1750,28 @@ async function submitOrder(e) {
     await loadProducts();
 
     showReceiptView({
-      orderNumber: created?.out_order_number || `#${created?.out_order_id || ""}`,
+      orderNumber,
       customerName: name,
       phone,
+      email,
       address: `${address} (${zoneLabel})`,
-      items: orderedItemsSnapshot,
+      items: receiptItems,
       paymentMethod: method,
       trxId: trx,
       deliveryFee: finalDelivery,
       codFee: finalCod,
       total: finalTotal,
+      totalEstimated: !totalFromServer,
       status: created?.out_status || "Pending"
     });
 
     showToast("Order confirmed!", "success");
   } catch (err) {
-    showToast(err.message || "Could not place order.", "error");
+    showToast(friendlyError(err, "Could not place order. Please try again."), "error");
     loadProducts();
   } finally {
-    submitBtn.disabled = false;
-    submitBtn.textContent = "Confirm Buy";
+    isSubmittingOrder = false;
+    updateCart();   // restores the button text/state
   }
 }
 
@@ -1184,37 +1792,75 @@ function generateQrDataUrl(text) {
 }
 
 // --- Last receipt (kept on this device) ---
+// Privacy: only a masked copy is kept (first name, hidden phone, no email, area instead of full address)
+// and it is deleted automatically after 7 days. The full slip is shown once, right after ordering.
+function maskPhone(phone) {
+  const d = String(phone || "");
+  return d.length >= 8 ? d.slice(0, 3) + "*".repeat(d.length - 6) + d.slice(-3) : "***";
+}
+
+function zoneFromAddress(addr) {
+  const m = String(addr || "").match(/\((Inside Dhaka|Outside Dhaka)\)\s*$/);
+  return m ? m[1] : "";
+}
+
 function saveLastReceipt(info) {
   try {
-    localStorage.setItem(LAST_RECEIPT_KEY, JSON.stringify(info));
+    const safe = {
+      orderNumber: info.orderNumber,
+      customerName: String(info.customerName || "").trim().split(/\s+/)[0] || "",
+      phone: maskPhone(info.phone),
+      email: "",
+      address: zoneFromAddress(info.address) || "Saved on this device",
+      items: Array.isArray(info.items) ? info.items : [],
+      paymentMethod: info.paymentMethod,
+      trxId: info.trxId,
+      deliveryFee: info.deliveryFee,
+      codFee: info.codFee,
+      total: info.total,
+      totalEstimated: Boolean(info.totalEstimated),
+      status: info.status,
+      savedAt: Date.now()
+    };
+    localStorage.setItem(LAST_RECEIPT_KEY, JSON.stringify(safe));
   } catch {
     // Ignore storage errors
   }
   refreshLastReceiptBtn();
 }
 
+function readLastReceipt() {
+  try {
+    const raw = localStorage.getItem(LAST_RECEIPT_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    if (!saved || !saved.savedAt || Date.now() - saved.savedAt > RECEIPT_TTL_MS) {
+      localStorage.removeItem(LAST_RECEIPT_KEY);
+      return null;
+    }
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
 function refreshLastReceiptBtn() {
   const btn = document.getElementById("lastReceiptBtn");
   if (!btn) return;
-  let has = false;
-  try {
-    has = Boolean(localStorage.getItem(LAST_RECEIPT_KEY));
-  } catch {
-    has = false;
-  }
-  btn.classList.toggle("hidden", !has);
+  btn.classList.toggle("hidden", !readLastReceipt());
 }
 
 function viewLastReceipt() {
-  try {
-    const raw = localStorage.getItem(LAST_RECEIPT_KEY);
-    if (raw) showReceiptView(JSON.parse(raw));
-  } catch {
-    showToast("Could not open the last slip.", "error");
+  const saved = readLastReceipt();
+  if (!saved) {
+    refreshLastReceiptBtn();
+    showToast("No recent slip found on this device.", "info");
+    return;
   }
+  showReceiptView(saved, { persist: false });
 }
 
-function showReceiptView(info) {
+function showReceiptView(info, opts = {}) {
   hideAllMainViews();
   pushView();
   document.getElementById("orderSuccessView").classList.remove("hidden");
@@ -1236,7 +1882,7 @@ function showReceiptView(info) {
   };
 
   latestReceiptData = receiptObj;
-  saveLastReceipt(receiptObj);
+  if (opts.persist !== false) saveLastReceipt(receiptObj);
 
   const itemsList = Array.isArray(info.items) && info.items.length > 0 ? info.items : [];
   const itemsHtml = itemsList.length > 0
@@ -1293,6 +1939,11 @@ function showReceiptView(info) {
             <span class="ticket-key">PHONE</span>
             <span class="ticket-val">${escapeHtml(info.phone)}</span>
           </div>
+          ${info.email ? `
+          <div class="ticket-row">
+            <span class="ticket-key">EMAIL</span>
+            <span class="ticket-val">${escapeHtml(info.email)}</span>
+          </div>` : ""}
           <div class="ticket-row">
             <span class="ticket-key">ADDRESS</span>
             <span class="ticket-val">${escapeHtml(info.address)}</span>
@@ -1321,7 +1972,7 @@ function showReceiptView(info) {
 
           <div class="ticket-total-box">
             <div class="ticket-total-label">TOTAL PAYABLE</div>
-            <div class="ticket-total-val">Tk ${Number(info.total) || 0}</div>
+            <div class="ticket-total-val">Tk ${Number(info.total) || 0}${info.totalEstimated ? " (est.)" : ""}</div>
           </div>
         </div>
       </div>
@@ -1484,6 +2135,7 @@ function downloadReceiptImage() {
   y += 20;
   const rows = [
     ["PHONE", String(info.phone || "")],
+    ...(info.email ? [["EMAIL", String(info.email)]] : []),
     ["ADDRESS", String(info.address || "")],
     ["DELIVERY", `Tk ${Number(info.deliveryFee) || 0}`],
     ["COD EXTRA", `Tk ${Number(info.codFee) || 0}`],
@@ -1532,7 +2184,7 @@ function downloadReceiptImage() {
 
     ctx.fillStyle = "#c2410c";
     ctx.font = "bold 24px monospace";
-    ctx.fillText(`Tk ${Number(info.total) || 0}`, rightX, y + 54);
+    ctx.fillText(`Tk ${Number(info.total) || 0}${info.totalEstimated ? " (est.)" : ""}`, rightX, y + 54);
 
     const link = document.createElement("a");
     link.download = `DRIPNOVA-Slip-${String(info.orderNumber || "Order").replace(/[^a-zA-Z0-9-_]/g, "")}.png`;
@@ -1552,10 +2204,13 @@ function openLoginModal() {
     return;
   }
   document.getElementById("loginModal").classList.remove("hidden");
+  focusFirstIn("loginModal");
 }
 
 function closeLoginModal() {
+  const wasOpen = !document.getElementById("loginModal").classList.contains("hidden");
   document.getElementById("loginModal").classList.add("hidden");
+  if (wasOpen) restoreFocus();
 }
 
 async function loginUser(e) {
@@ -1567,7 +2222,7 @@ async function loginUser(e) {
 
   const { data, error } = await sbClient.auth.signInWithPassword({ email, password });
   if (error) {
-    showToast("Login failed: " + error.message, "error");
+    showToast("Login failed. Please check your email and password.", "error");
     return;
   }
 
@@ -1587,8 +2242,7 @@ async function loginUser(e) {
 async function logoutUser() {
   if (!sbClient) return;
   await sbClient.auth.signOut();
-  userRole = "visitor";
-  currentAuthUser = null;
+  await applyUserProfile(null);   // also clears customer orders from memory
   showToast("Logged out.", "info");
   goHomeView();
 }
@@ -1599,20 +2253,34 @@ function hideAllMainViews() {
   document.getElementById("orderPageView").classList.add("hidden");
   document.getElementById("orderSuccessView").classList.add("hidden");
   document.getElementById("adminView").classList.add("hidden");
+  resetSeo();   // product title / description / JSON-LD only live while a product is open
 }
 
-function pushView() {
+// Pushes a history entry. For a product it also puts a shareable link in the address bar: ?p=<id>-<name>
+function pushView(productId, productName) {
   try {
-    if (!history.state || !history.state.dn) history.pushState({ dn: 1 }, "");
+    const url = productId
+      ? `${window.location.pathname}?p=${productId}-${productSlug(productName)}`
+      : window.location.pathname;
+    const state = { dn: 1, p: productId || null };
+    if (!history.state || !history.state.dn) history.pushState(state, "", url);
+    else history.replaceState(state, "", url);
   } catch {
     // Ignore history errors
   }
 }
 
-window.addEventListener("popstate", () => {
+window.addEventListener("popstate", (ev) => {
   closeFullscreenViewer();
   closeQuickSizeModal();
   closeLoginModal();
+
+  const pid = ev.state && ev.state.p;
+  if (pid && products.some(p => Number(p.id) === Number(pid))) {
+    openProductDetail(pid, { skipHistory: true });   // browser "forward" to a product
+    return;
+  }
+
   hideAllMainViews();
   document.getElementById("visitorView").classList.remove("hidden");
 });
@@ -1620,7 +2288,7 @@ window.addEventListener("popstate", () => {
 function goHomeView(e) {
   if (e) e.preventDefault();
   try {
-    if (history.state && history.state.dn) history.replaceState(null, "");
+    history.replaceState(null, "", window.location.pathname);   // drops ?p=... from the address bar
   } catch {
     // Ignore history errors
   }
@@ -1770,13 +2438,12 @@ function addCustomSizeRow() {
 }
 
 // --- Client-Side Image Compression & Storage Upload ---
-function compressImageFile(file) {
+function compressImageFile(file, maxWidth = 900, quality = 0.82) {
   return new Promise(resolve => {
     const reader = new FileReader();
     reader.onload = ev => {
       const img = new Image();
       img.onload = () => {
-        const maxWidth = 900;
         let width = img.width;
         let height = img.height;
 
@@ -1801,7 +2468,7 @@ function compressImageFile(file) {
             }
           },
           "image/jpeg",
-          0.82
+          quality
         );
       };
       img.onerror = () => resolve(file);
@@ -1872,21 +2539,44 @@ async function handleStorageFiles(e) {
 
 async function uploadImagesToStorage(files) {
   const uploadedUrls = [];
+  const allowedExt = ["jpg", "jpeg", "png", "webp"];
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
-    const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
-    const filePath = `tees/${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
+    const isJpeg = file.type === "image/jpeg";
+    const ext = isJpeg ? "jpg" : (file.name.split(".").pop() || "").toLowerCase();
+
+    if (!allowedExt.includes(ext)) {
+      throw new Error("Only JPG, PNG or WebP photos are allowed.");
+    }
+
+    // "-v2" marks files that also have a small "-v2t.jpg" twin used by the product grid (faster pages)
+    const base = `tees/${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}${isJpeg ? "-v2" : ""}`;
+    const filePath = `${base}.${ext}`;
 
     const { error: uploadError } = await sbClient.storage
       .from(STORAGE_BUCKET)
       .upload(filePath, file, {
-        cacheControl: "3600",
+        cacheControl: "31536000",   // file names are unique, so browsers may cache for a year
         upsert: false
       });
 
     if (uploadError) {
       throw new Error(uploadError.message);
+    }
+
+    if (isJpeg) {
+      try {
+        const small = await compressImageFile(file, 400, 0.78);
+        if (small && small.type === "image/jpeg") {
+          await sbClient.storage.from(STORAGE_BUCKET).upload(`${base}t.jpg`, small, {
+            cacheControl: "31536000",
+            upsert: false
+          });
+        }
+      } catch {
+        // thumbnail is optional: the grid falls back to the full photo
+      }
     }
 
     const { data: publicUrlData } = sbClient.storage
@@ -1915,7 +2605,8 @@ function extractStoragePathFromUrl(publicUrl) {
 async function deleteProductStorageFiles(imageUrls) {
   const paths = (imageUrls || [])
     .map(extractStoragePathFromUrl)
-    .filter(Boolean);
+    .filter(Boolean)
+    .flatMap(path => /-v2\.jpg$/.test(path) ? [path, path.replace(/-v2\.jpg$/, "-v2t.jpg")] : [path]);
 
   if (paths.length === 0) return;
 
@@ -2147,6 +2838,11 @@ function getZoneLabel(zone) {
 async function updateOrderStatus(orderId, newStatus) {
   if (!requireDatabase() || userRole !== "admin") return;
 
+  if (newStatus === "Cancelled" && !confirm("Cancel this order? Its items go back into stock and a cancelled order cannot be reopened.")) {
+    renderOrders();   // put the dropdown back to the real status
+    return;
+  }
+
   const { data, error } = await sbClient
     .from("orders")
     .update({ status: newStatus })
@@ -2160,12 +2856,45 @@ async function updateOrderStatus(orderId, newStatus) {
   }
 
   await loadOrders();
+  if (newStatus === "Cancelled") await loadProducts();   // stock changed
   showToast(`Order marked as ${newStatus}.`, "success");
+}
+
+async function verifyPayment(orderId) {
+  if (!requireDatabase() || userRole !== "admin") return;
+
+  const { data, error } = await sbClient
+    .from("orders")
+    .update({ payment_status: "verified" })
+    .eq("id", orderId)
+    .select();
+
+  if (error || !data || data.length === 0) {
+    showToast("Could not update payment: " + (error ? error.message : "no permission"), "error");
+    return;
+  }
+
+  await loadOrders();
+  showToast("Payment marked as verified.", "success");
+}
+
+async function releaseStaleOrders() {
+  if (!requireDatabase() || userRole !== "admin") return;
+  if (!confirm("Cancel every unpaid bKash/Nagad order older than 24 hours? Their items go back into stock.")) return;
+
+  const { data, error } = await sbClient.rpc("cancel_stale_unverified_orders", { p_hours: 24 });
+  if (error) {
+    showToast("Cleanup failed: " + error.message + " (run supabase_hardening.sql first)", "error");
+    return;
+  }
+
+  await Promise.all([loadOrders(), loadProducts()]);
+  showToast(`${Number(data) || 0} unpaid order(s) cancelled and stock returned.`, "success");
 }
 
 async function deleteOrder(orderId) {
   if (!requireDatabase() || userRole !== "admin") return;
-  if (!confirm("Delete this order permanently?")) return;
+  if (!confirm("Delete this order permanently? (Pending/Confirmed orders return their items to stock.)")) return;
 
   const { data, error } = await sbClient
     .from("orders")
@@ -2178,7 +2907,7 @@ async function deleteOrder(orderId) {
     return;
   }
 
-  await loadOrders();
+  await Promise.all([loadOrders(), loadProducts()]);
   showToast("Order deleted.", "success");
 }
 
@@ -2208,6 +2937,13 @@ function renderOrders() {
       ? `<div class="sec-sub" style="margin-top:4px;">${escapeHtml(zone)} • Delivery Tk ${Number(o.delivery_fee) || 0} • COD Tk ${Number(o.cod_fee) || 0}</div>`
       : "";
 
+    const payState = o.payment_status;
+    const payLine = payState === "unverified"
+      ? `<div class="sec-sub" style="margin-top:4px; color:#ffb96a;">Payment not verified yet. Check this TrxID in your bKash/Nagad app.</div>`
+      : payState === "verified"
+        ? `<div class="sec-sub" style="margin-top:4px; color:#7ee2a8;">Payment verified</div>`
+        : "";
+
     return `
       <div class="order-card">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
@@ -2216,7 +2952,9 @@ function renderOrders() {
         </div>
         <div class="sec-sub" style="margin-top:4px;">${escapeHtml(when)}</div>
         <div class="sec-sub" style="margin-top:4px;">
-          <a href="tel:${escapeHtml(o.phone)}" style="color:#ff6a3d; font-weight:700;">${escapeHtml(o.phone)}</a> • ${escapeHtml(o.address)}
+          <a href="tel:${escapeHtml(o.phone)}" style="color:#ff6a3d; font-weight:700;">${escapeHtml(o.phone)}</a>
+          ${o.customer_email ? ` • <span>${escapeHtml(o.customer_email)}</span>` : ""}
+          • ${escapeHtml(o.address)}
         </div>
         ${feeLine}
         <div class="sec-sub" style="margin-top:6px; color:#d4d4d8;">Items: ${escapeHtml(o.items_summary)}</div>
@@ -2224,10 +2962,12 @@ function renderOrders() {
           <span><b>${escapeHtml(o.payment_method)}</b> • Trx: ${escapeHtml(o.trx_id || "N/A")}</span>
           <span class="price">Tk ${Number(o.total) || 0}</span>
         </div>
+        ${payLine}
         <div class="order-admin-bar">
           <select class="status-select" onchange="updateOrderStatus(${o.id}, this.value)">
             ${ORDER_STATUSES.map(st => `<option value="${st}" ${currentStatus === st ? "selected" : ""}>${st}</option>`).join("")}
           </select>
+          ${payState === "unverified" ? `<button type="button" class="btn-back" onclick="verifyPayment(${o.id})">Mark paid</button>` : ""}
           <button type="button" class="remove-btn" onclick="deleteOrder(${o.id})">Delete Order</button>
         </div>
       </div>
@@ -2236,6 +2976,8 @@ function renderOrders() {
 }
 
 // --- Customer: Track Order ---
+let trackAttemptTimes = [];
+
 async function trackOrder(e) {
   e.preventDefault();
   if (!requireDatabase()) return;
@@ -2249,6 +2991,20 @@ async function trackOrder(e) {
     showToast("Enter a valid 11-digit BD number (01XXXXXXXXX).", "error");
     return;
   }
+
+  if (!/^[A-Z0-9-]{6,40}$/.test(orderNo)) {
+    showToast("Enter the order number exactly as shown on your slip.", "error");
+    return;
+  }
+
+  // Gentle brake in the browser (the database enforces the real limit): 5 checks per minute
+  const nowMs = Date.now();
+  trackAttemptTimes = trackAttemptTimes.filter(t => nowMs - t < 60000);
+  if (trackAttemptTimes.length >= 5) {
+    showToast("Too many attempts. Please wait a minute and try again.", "error");
+    return;
+  }
+  trackAttemptTimes.push(nowMs);
 
   btn.disabled = true;
   box.innerHTML = `<p class="sec-sub">Checking...</p>`;
@@ -2284,7 +3040,7 @@ async function trackOrder(e) {
     `;
   } catch (err) {
     box.innerHTML = "";
-    showToast("Could not check order: " + err.message, "error");
+    showToast(friendlyError(err, "Could not check the order. Please try again."), "error");
   } finally {
     btn.disabled = false;
   }
