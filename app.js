@@ -2,13 +2,12 @@
 const SUPABASE_URL = "https://oejoimubkwwmucwxjjka.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_v6-QDTcIqThSWMhGS_6OGQ_paqLBOCr";
 const STORAGE_BUCKET = "product-images";
-const PAYMENT_NUMBER = "01700-000000"; // Replace with your actual bKash / Nagad number
+const PAYMENT_NUMBER = "018421-72913"; // Replace with your actual bKash / Nagad number
 const QR_CODE_URL = "https://mrwolfly009.github.io/dripnova-store/"; // Change QR code target link here
 const SOCIAL_LINKS = {
-  instagramHandle: "@dripnova.store", // Replace with your Instagram handle
-  instagramUrl: "https://www.instagram.com/dripnova.store/", // Replace with your Instagram profile URL
-  facebookUrl: "https://www.facebook.com/", // Replace with your Facebook page URL
-  tiktokUrl: "https://www.tiktok.com/" // Replace with your TikTok profile URL
+  instagramHandle: "@dripnova_001", // Replace with your Instagram handle
+  instagramUrl: "https://www.instagram.com/dripnova_001?fqnt=eXl6MW5lcXkxendx", // Replace with your Instagram profile URL
+  facebookUrl: "https://www.facebook.com/share/1FeMEBX7ma/", // Replace with your Facebook page URL
 };
 const CART_STORAGE_KEY = "dripnova_bag_v1";
 const LAST_RECEIPT_KEY = "dripnova_last_receipt_v2";          // v2 keeps only a masked copy for 7 days
@@ -2023,9 +2022,13 @@ function downloadReceiptImage() {
   const mCtx = measureCanvas.getContext("2d");
 
   const addrLines = wrapCanvasText(mCtx, info.address || "", contentW - 105);
-  const itemsHeight = Math.max(28, items.length * 26 + 16);
-  const extraAddrHeight = Math.max(0, (addrLines.length - 1) * 18);
-  const totalHeight = 450 + itemsHeight + extraAddrHeight;
+  const payText = `${info.paymentMethod} (${info.paymentBadgeText}) • Trx: ${info.trxId}`;
+  const payLines = wrapCanvasText(mCtx, payText, contentW - 105);
+  const itemsHeight = Math.max(28, items.length * 24 + 16);
+  const extraAddrHeight = Math.max(0, (addrLines.length - 1) * 17);
+  const extraPayHeight = Math.max(0, (payLines.length - 1) * 17);
+  const emailHeight = info.email ? 24 : 0;
+  const totalHeight = 500 + itemsHeight + extraAddrHeight + extraPayHeight + emailHeight;
 
   const canvas = document.createElement("canvas");
   canvas.width = width * scale;
