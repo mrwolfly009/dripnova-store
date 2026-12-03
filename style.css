@@ -1383,9 +1383,9 @@ textarea {
 }
 
 .ticket-item-name {
-  font-weight: 800;
-  color: #18181b;
+  overflow-wrap: anywhere;
   word-break: break-word;
+  padding-right: 8px;
 }
 
 .ticket-item-price {
@@ -1565,4 +1565,10 @@ select option {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+.brand-logo {
+  border-radius: 7px;
+  object-fit: contain;
+  display: block;
+  flex-shrink: 0;
 }
