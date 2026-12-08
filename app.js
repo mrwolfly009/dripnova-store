@@ -7,7 +7,7 @@ const QR_CODE_URL = "https://mrwolfly009.github.io/dripnova-store/"; // Change Q
 const SOCIAL_LINKS = {
   instagramHandle: "@dripnova_001", // Replace with your Instagram handle
   instagramUrl: "https://www.instagram.com/dripnova_001?fqnt=eXl6MW5lcXkxendx", // Replace with your Instagram profile URL
-  facebookUrl: "https://www.facebook.com/share/1FeMEBX7ma/", // Replace with your Facebook page URL
+  facebookUrl: "https://www.facebook.com/share/1FeMEBX7ma/" // Replace with your Facebook page URL
 };
 const CART_STORAGE_KEY = "dripnova_bag_v1";
 const LAST_RECEIPT_KEY = "dripnova_last_receipt_v2";          // v2 keeps only a masked copy for 7 days
@@ -124,7 +124,6 @@ function requireDatabase() {
 function applyFooterSocialLinks() {
   const igNav = document.getElementById("footerInstagramLink");
   const fbNav = document.getElementById("footerFacebookLink");
-  const ttNav = document.getElementById("footerTiktokLink");
   const igHandleLink = document.getElementById("csInstagramHandleLink");
 
   if (igNav && isSafeUrl(SOCIAL_LINKS.instagramUrl)) {
@@ -132,9 +131,6 @@ function applyFooterSocialLinks() {
   }
   if (fbNav && isSafeUrl(SOCIAL_LINKS.facebookUrl)) {
     fbNav.href = SOCIAL_LINKS.facebookUrl;
-  }
-  if (ttNav && isSafeUrl(SOCIAL_LINKS.tiktokUrl)) {
-    ttNav.href = SOCIAL_LINKS.tiktokUrl;
   }
   if (igHandleLink) {
     if (isSafeUrl(SOCIAL_LINKS.instagramUrl)) {
@@ -174,21 +170,12 @@ function togglePolicyBox() {
 async function copyInstagramHandle() {
   const handleText = document.getElementById("csInstagramHandleLink")?.textContent?.trim()
     || SOCIAL_LINKS.instagramHandle
-    || "@dripnova.store";
+    || "@dripnova_001";
 
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(handleText);
-    } else {
-      const temp = document.createElement("textarea");
-      temp.value = handleText;
-      document.body.appendChild(temp);
-      temp.select();
-      document.execCommand("copy");
-      temp.remove();
-    }
+  const ok = await copyToClipboard(handleText);
+  if (ok) {
     showToast(`Copied ${handleText}`, "success");
-  } catch {
+  } else {
     showToast(`Instagram: ${handleText}`, "info");
   }
 }
@@ -2021,14 +2008,20 @@ function downloadReceiptImage() {
   const measureCanvas = document.createElement("canvas");
   const mCtx = measureCanvas.getContext("2d");
 
-  const addrLines = wrapCanvasText(mCtx, info.address || "", contentW - 105);
+  mCtx.font = "bold 12.5px monospace";
+  const addrLines = wrapCanvasText(mCtx, info.address || "", contentW - 100);
   const payText = `${info.paymentMethod} (${info.paymentBadgeText}) • Trx: ${info.trxId}`;
-  const payLines = wrapCanvasText(mCtx, payText, contentW - 105);
+  const payLines = wrapCanvasText(mCtx, payText, contentW - 100);
+
+  mCtx.font = "bold 12px monospace";
+  const thankLines = wrapCanvasText(mCtx, `THANK YOU, ${info.customerName} — SAVE YOUR ORDER NO FOR TRACKING`, contentW);
+
   const itemsHeight = Math.max(28, items.length * 24 + 16);
   const extraAddrHeight = Math.max(0, (addrLines.length - 1) * 17);
   const extraPayHeight = Math.max(0, (payLines.length - 1) * 17);
+  const extraThankHeight = Math.max(0, (thankLines.length - 1) * 16);
   const emailHeight = info.email ? 24 : 0;
-  const totalHeight = 500 + itemsHeight + extraAddrHeight + extraPayHeight + emailHeight;
+  const totalHeight = 500 + itemsHeight + extraAddrHeight + extraPayHeight + extraThankHeight + emailHeight;
 
   const canvas = document.createElement("canvas");
   canvas.width = width * scale;
@@ -2049,7 +2042,7 @@ function downloadReceiptImage() {
   ctx.stroke();
   ctx.setLineDash([]);
 
-  ctx.fillStyle = "#111113";
+  ctx.fillStyle = "#15151a";
   ctx.beginPath();
   ctx.arc(13, 108, 5, 0, Math.PI * 2);
   ctx.fill();
@@ -2091,7 +2084,6 @@ function downloadReceiptImage() {
   y += 42;
   ctx.fillStyle = "#27272a";
   ctx.font = "bold 12px monospace";
-  const thankLines = wrapCanvasText(ctx, `THANK YOU, ${info.customerName} — SAVE YOUR ORDER NO FOR TRACKING`, contentW);
   thankLines.forEach(line => {
     ctx.fillText(line, leftX, y);
     y += 16;
@@ -2142,7 +2134,7 @@ function downloadReceiptImage() {
     ["ADDRESS", String(info.address || "")],
     ["DELIVERY", `Tk ${Number(info.deliveryFee) || 0}`],
     ["COD EXTRA", `Tk ${Number(info.codFee) || 0}`],
-    ["PAYMENT", `${info.paymentMethod} (${info.paymentBadgeText}) • Trx: ${info.trxId}`]
+    ["PAYMENT", payText]
   ];
 
   rows.forEach(([k, v]) => {
@@ -2631,6 +2623,17 @@ async function addProduct(e) {
     return;
   }
 
+  const nameVal = document.getElementById("pName").value.trim();
+  const categoryVal = document.getElementById("pCat").value;
+  if (!nameVal) {
+    showToast("Please enter a product name.", "error");
+    return;
+  }
+  if (!categoryVal) {
+    showToast("Please select a category.", "error");
+    return;
+  }
+
   const urlField = document.getElementById("pUrls");
   const urlText = urlField ? urlField.value.trim() : "";
   const manualUrls = urlText
@@ -2672,11 +2675,11 @@ async function addProduct(e) {
     const finalImages = [...uploadedUrls, ...manualUrls];
 
     const productPayload = {
-      name: document.getElementById("pName").value.trim().toUpperCase(),
+      name: nameVal.toUpperCase(),
       price: priceVal,
       stock: totalStockVal,
       size_stock: cleanSizes,
-      category: document.getElementById("pCat").value,
+      category: categoryVal,
       description: document.getElementById("pDesc").value.trim(),
       featured: document.getElementById("pFeatured").checked,
       images: finalImages
@@ -2995,7 +2998,7 @@ async function trackOrder(e) {
     return;
   }
 
-  if (!/^[A-Z0-9-]{6,40}$/.test(orderNo)) {
+  if (!/^[A-Z0-9#-]{3,40}$/.test(orderNo)) {
     showToast("Enter the order number exactly as shown on your slip.", "error");
     return;
   }
@@ -3027,10 +3030,11 @@ async function trackOrder(e) {
 
     const status = row.out_status || "Pending";
     const when = row.out_created_at ? new Date(row.out_created_at).toLocaleString() : "";
+    const displayOrderNo = row.out_order_number || orderNo;
     box.innerHTML = `
       <div class="cart-item" style="flex-direction:column; align-items:stretch; gap:6px;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-          <b>${escapeHtml(row.out_order_number)}</b>
+          <b>${escapeHtml(displayOrderNo)}</b>
           <span class="status-badge status-${escapeHtml(String(status).toLowerCase())}">${escapeHtml(status)}</span>
         </div>
         <span class="sec-sub">${escapeHtml(when)}</span>
